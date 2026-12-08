@@ -12,7 +12,6 @@ import os
 import random
 import time
 from typing import List, Tuple
-from urllib.parse import urlparse
 
 import httpx
 
@@ -24,6 +23,7 @@ from qrdx.constants import (
     DENARO_SELF_URL,
     MAX_PEERS,
 )
+from qrdx.endpoint import DEFAULT_NODE_PORT, endpoint_of, url_of
 from qrdx.logger import get_logger
 from qrdx.node import main as _node, peers as _peers, sync as _sync
 from qrdx.node.identity import get_public_key_bytes
@@ -61,9 +61,10 @@ async def _dht_bridge_sync() -> None:
         if not url:
             continue
         try:
-            parsed = urlparse(url)
-            host = parsed.hostname or "localhost"
-            port = parsed.port or 30303
+            at = endpoint_of(url)
+            if at is None:
+                continue
+            host, port = at
             # Derive a node_id from the peer_id string if it looks like qx-hex
             if peer_id.startswith("qx") and len(peer_id) >= 42:
                 nid = p2p_hex_to_node_id(peer_id)
@@ -97,7 +98,7 @@ async def _dht_bridge_sync() -> None:
             entry_node_id = entry.node_id_hex
             if entry_node_id not in NodesManager.peers and entry_node_id != _node.self_node_id:
                 if len(NodesManager.peers) < MAX_PEERS and entry.host:
-                    peer_url = f"http://{entry.host}:{entry.port}"
+                    peer_url = url_of(entry.host, entry.port)
                     asyncio.create_task(_peers.do_handshake_with_peer(peer_url))
                     pulled += 1
                     if pulled >= 10:  # Limit handshake burst per sync cycle
@@ -127,13 +128,12 @@ def _advertised_address() -> Tuple[str, int]:
     (``QRDX_SELF_URL``), and only without one the address it binds. A node bound to every
     interface (0.0.0.0: every node in a container) told each peer to dial 0.0.0.0, which is the
     peer itself; every such handshake failed."""
-    if DENARO_SELF_URL:
-        advertised = urlparse(DENARO_SELF_URL)
-        if advertised.hostname:
-            return advertised.hostname, advertised.port or (
-                443 if advertised.scheme == "https" else 80
-            )
-    return DENARO_NODE_HOST or "0.0.0.0", int(DENARO_NODE_PORT) if DENARO_NODE_PORT else 30303
+    advertised = endpoint_of(DENARO_SELF_URL) if DENARO_SELF_URL else None
+    if advertised is not None:
+        return advertised
+    return DENARO_NODE_HOST or "0.0.0.0", (
+        int(DENARO_NODE_PORT) if DENARO_NODE_PORT else DEFAULT_NODE_PORT
+    )
 
 
 async def _init_dht() -> None:
@@ -205,24 +205,19 @@ async def _init_dht() -> None:
                         host, port_str = host_port.rsplit(":", 1)
                         seed_nodes.append((host, int(port_str)))
                     elif "://" in addr:
-                        parsed = urlparse(addr)
-                        host = parsed.hostname or "localhost"
-                        port = parsed.port or 30303
-                        seed_nodes.append((host, port))
+                        at = endpoint_of(addr)
+                        if at is not None:
+                            seed_nodes.append(at)
                 logger.info(f"DNS seed discovery returned {len(dns_addrs)} addresses")
             except Exception as e:
                 logger.warning(f"DNS seed discovery failed: {e}")
 
-        # Always include hardcoded bootstrap nodes as fallback
+        # Always include hardcoded bootstrap nodes as fallback: each at the host and port its
+        # URL is served on (https://test.qrdx.org is test.qrdx.org:443, dialled over HTTPS).
         for url in BOOTSTRAP_NODES:
-            try:
-                parsed = urlparse(str(url).strip().rstrip("/"))
-                host = parsed.hostname or "localhost"
-                port = parsed.port or 30303
-                if (host, port) not in seed_nodes:
-                    seed_nodes.append((host, port))
-            except Exception:
-                pass
+            at = endpoint_of(str(url).strip().rstrip("/"))
+            if at is not None and at not in seed_nodes:
+                seed_nodes.append(at)
 
         # Bootstrap the DHT
         if seed_nodes:
@@ -394,7 +389,7 @@ async def periodic_peer_discovery():
                         and entry.node_id_hex != _node.self_node_id
                     ):
                         if len(NodesManager.peers) < MAX_PEERS and entry.host:
-                            peer_url_dht = f"http://{entry.host}:{entry.port}"
+                            peer_url_dht = url_of(entry.host, entry.port)
                             asyncio.create_task(_peers.do_handshake_with_peer(peer_url_dht))
             except Exception as e:
                 logger.debug(f"DHT peer discovery supplement error: {e}")

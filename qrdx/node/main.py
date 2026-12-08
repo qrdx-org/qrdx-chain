@@ -47,7 +47,12 @@ from qrdx.logger import get_logger
 from qrdx.manager import create_block
 from qrdx.node.identity import get_node_id, initialize_identity
 from qrdx.node.nodes_manager import NodeInterface, NodesManager
-from qrdx.node.security import SecureNodeComponents, TimeBasedCache, rate_limit_key_func
+from qrdx.node.security import (
+    SecureNodeComponents,
+    TimeBasedCache,
+    client_ip,
+    rate_limit_key_func,
+)
 
 # Kademlia DHT integration
 from qrdx.p2p.config import DiscoveryConfig
@@ -245,8 +250,10 @@ async def rpc_endpoint(request: Request):
     meta_token = rpc_caller_meta.set(
         {
             "pubkey": request.headers.get("x-public-key"),
-            "url": request.headers.get("x-peer-url"),
-            "ip": request.client.host if request.client else None,
+            # Where it is reached: the URL it signed (x-denaro-url), or what a node of an earlier
+            # release gives unsigned.
+            "url": request.headers.get("x-denaro-url") or request.headers.get("x-peer-url"),
+            "ip": client_ip(request),
         }
         if caller
         else None
@@ -254,7 +261,7 @@ async def rpc_endpoint(request: Request):
     try:
         # One of this node's peers draws on the peers' pool, by its node id. Anyone else is limited
         # by address, signed or not: a fresh key per request would otherwise be a fresh limit.
-        ip = request.client.host if request.client else "anonymous"
+        ip = client_ip(request)
         peer_id = caller if caller and NodesManager.get_peer(caller) is not None else None
         is_peer = peer_id is not None
         # (parsed once: what failed to parse goes as it came, for the parse error)
@@ -411,7 +418,7 @@ async def log_requests(request: Request, call_next):
     start_time = time.time()
 
     # Get client IP
-    client_ip = request.client.host if request.client else "unknown"
+    caller_ip = client_ip(request)
 
     # Build request path with query params
     method = request.method
@@ -469,7 +476,7 @@ async def log_requests(request: Request, call_next):
 
     # Log incoming request
     request_body_log = f"\n\nIncoming Request:\n{body}\n" if body else ""
-    logger.debug(f'<-- {client_ip} - "{method} {full_path} HTTP/1.1"{request_body_log}')
+    logger.debug(f'<-- {caller_ip} - "{method} {full_path} HTTP/1.1"{request_body_log}')
 
     # Process request
     try:
@@ -521,14 +528,14 @@ async def log_requests(request: Request, call_next):
         # Log response
         response_body_log = f"\n\nOutgoing Response:\n{response_body}\n" if response_body else ""
         logger.debug(
-            f'--> {client_ip} - "{method} {full_path} HTTP/1.1" {status_code}⁢ ({process_time:.3f}s){response_body_log}'
+            f'--> {caller_ip} - "{method} {full_path} HTTP/1.1" {status_code}⁢ ({process_time:.3f}s){response_body_log}'
         )
 
         return response
     except Exception as e:
         process_time = time.time() - start_time
         logger.error(
-            f'--> {client_ip} - "{method} {full_path} HTTP/1.1" ERROR ({process_time:.3f}s){request_body_log}: {e}'
+            f'--> {caller_ip} - "{method} {full_path} HTTP/1.1" ERROR ({process_time:.3f}s){request_body_log}: {e}'
         )
         raise
 

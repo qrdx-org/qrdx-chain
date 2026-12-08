@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, status
-from slowapi.util import get_remote_address
 from starlette.requests import Request
 
 from qrdx.constants import MAX_CONCURRENT_SYNCS, MAX_PEERS, VALID_ADDRESS_PATTERN
@@ -734,17 +733,84 @@ class SecureNodeComponents:
 # ============================================================================
 
 
+def _parse_trusted_proxies(spec: str) -> Tuple[bool, List[Any]]:
+    """QRDX_TRUSTED_PROXIES: comma-separated addresses and networks (CIDR) of the reverse
+    proxies in front of this node, or ``private`` for every private, loopback and link-local
+    address. → (trust private addresses, the networks)."""
+    private = False
+    networks: List[Any] = []
+    for item in (spec or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if item.lower() == "private":
+            private = True
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            logger.warning("QRDX_TRUSTED_PROXIES: ignoring %r (not an address or network)", item)
+    return private, networks
+
+
+_TRUSTED_PRIVATE, _TRUSTED_NETWORKS = _parse_trusted_proxies(
+    os.environ.get("QRDX_TRUSTED_PROXIES", "")
+)
+
+
+def _is_trusted_proxy(host: Optional[str]) -> bool:
+    if not host or not (_TRUSTED_PRIVATE or _TRUSTED_NETWORKS):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if _TRUSTED_PRIVATE and (ip.is_private or ip.is_loopback or ip.is_link_local):
+        return True
+    return any(ip in net for net in _TRUSTED_NETWORKS)
+
+
+def client_ip(request: Request) -> str:
+    """The address a request came from, for rate limits, query budgets and the peer table's
+    per-address caps. Behind a reverse proxy (a Cloudflare tunnel's cloudflared, nginx) every
+    request arrives from the proxy's address: all callers shared one limit, and the first few
+    peers filled the address's peer slots. A request from a proxy named in
+    QRDX_TRUSTED_PROXIES is attributed to the address the proxy reports (CF-Connecting-IP,
+    else the nearest untrusted X-Forwarded-For hop, else X-Real-IP); from anyone else those
+    headers are ignored (anyone can send them)."""
+    peer = request.client.host if request.client else None
+    if peer and _is_trusted_proxy(peer):
+        reported = _an_ip(request.headers.get("cf-connecting-ip"))
+        if reported:
+            return reported
+        hops = (request.headers.get("x-forwarded-for") or "").split(",")
+        for hop in reversed([h.strip() for h in hops if h.strip()]):
+            if not _is_trusted_proxy(hop):
+                reported = _an_ip(hop)
+                break
+        reported = reported or _an_ip(request.headers.get("x-real-ip"))
+        if reported:
+            return reported
+    return peer or "anonymous"
+
+
+def _an_ip(value: Optional[str]) -> Optional[str]:
+    try:
+        return str(ipaddress.ip_address((value or "").strip()))
+    except ValueError:
+        return None
+
+
 def rate_limit_key_func(request: Request) -> str:
     """
-    Determines the rate-limiting key.
-    - For authenticated requests, it uses the peer's node_id.
-    - For unauthenticated requests, it falls back to the client's IP address.
+    The REST rate limit's key: a known peer's node id (its own limit wherever it calls from),
+    else the caller's address (client_ip). An x-node-id that is not one of this node's peers is
+    not a key: the header is not verified here, and a fresh value per request was a fresh limit.
     """
-    # Prefer the node_id from the header if it exists. This correctly attributes
-    # requests to a specific peer identity, even if their IP changes.
     node_id = request.headers.get("x-node-id")
     if node_id:
-        return node_id
+        from qrdx.node.nodes_manager import NodesManager
 
-    # For all other requests (e.g., from wallets, miners), use the remote address.
-    return get_remote_address(request)
+        if NodesManager.get_peer(node_id) is not None:
+            return node_id
+    return client_ip(request)

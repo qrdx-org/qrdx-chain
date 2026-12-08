@@ -371,7 +371,7 @@ async def get_verified_sender(request: Request):
         NodesManager.update_peer_last_seen(peer_id)
         return peer_id
 
-    peer_url = request.headers.get("x-peer-url")
+    peer_url = request.headers.get("x-denaro-url") or request.headers.get("x-peer-url")
     pubkey = request.headers.get("x-public-key")
 
     is_unknown = NodesManager.get_peer(peer_id) is None

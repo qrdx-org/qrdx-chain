@@ -15,7 +15,6 @@ from typing import Any, Dict, List, Optional, Set
 import httpx
 from fastapi import Body, Depends, HTTPException, Query, status
 from fastapi.responses import Response
-from slowapi.util import get_remote_address
 from starlette.background import BackgroundTasks
 from starlette.requests import Request
 
@@ -885,9 +884,12 @@ async def get_blocks(
     limit: int = Query(default=..., le=512),
     pretty: bool = False,
 ):
-    # Use QueryCostCalculator to prevent abuse of pagination
-    client_ip = get_remote_address(request)
-    await _node.security.query_calculator.check_and_update_cost(client_ip, offset, limit)
+    # Charged by the blocks served. ``offset`` is the first block's height, an indexed lookup,
+    # not rows skipped: charging it (offset / 100) refused every page near the tip of a long
+    # chain — at height 5.6 million one page cost 56 times the hour's budget.
+    from qrdx.node.security import client_ip
+
+    await _node.security.query_calculator.check_and_update_cost(client_ip(request), 0, limit)
 
     from qrdx.history_pruning import HistoryPruned, require_history
 

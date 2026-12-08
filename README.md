@@ -278,7 +278,9 @@ curl http://127.0.0.1:2000/ready      # cloudflared's own status
 docker compose -f docker/docker-compose.tunnel.yml down
 ```
 
-`QRDX_PUBLIC_HOSTNAME` must match the hostname you routed: it becomes `QRDX_SELF_URL`, the address this node advertises to peers. These variables are required — Compose fails with an explanatory message if one is unset. The tunnel carries HTTP only: peers reach this node over HTTP, not the native transport.
+`QRDX_PUBLIC_HOSTNAME` must match the hostname you routed: it becomes `QRDX_SELF_URL`, the address this node advertises to peers. These variables are required — Compose fails with an explanatory message if one is unset. The tunnel carries HTTPS on 443 only: peers reach this node over its REST and JSON-RPC API at `https://<hostname>` (handshake, discovery, blocks), not over the native transport. A node bootstrapping from it lists it as `https://<hostname>`, with no port.
+
+Behind the tunnel every request comes from cloudflared's address, so the stack sets `QRDX_TRUSTED_PROXIES=private`: the node then rate-limits by the caller address Cloudflare reports (`CF-Connecting-IP`). Use the same setting (or the proxy's address/CIDR) behind any other reverse proxy.
 
 > **Genesis is fixed once the chain exists.** `genesis-init` writes it once and never regenerates it. If you change `QRDX_GENESIS_ALLOCATIONS` later, it only logs a warning. A different genesis needs a new chain. To start one and **keep the validator key and node identity**:
 >

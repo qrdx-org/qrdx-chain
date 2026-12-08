@@ -261,6 +261,13 @@ services:
       # The perp collateral token is a network parameter: genesis-init writes it into the
       # chain spec (see that service), and the node reads it from there.
 
+      # Every request arrives from cloudflared's address on this network: without this, all
+      # callers shared one rate limit and one peer-table address. The node attributes a
+      # request from a private address (cloudflared; the host through the loopback-bound
+      # port) to the address Cloudflare reports (CF-Connecting-IP). Set it to cloudflared's
+      # address or network instead to trust nothing else on this host.
+      QRDX_TRUSTED_PROXIES: "${QRDX_TRUSTED_PROXIES:-private}"
+
     # Do not start the node until the validator identity and the genesis exist on
     # the volume. Without the genesis file the node silently builds its built-in
     # default genesis, which funds none of QRDX_GENESIS_ALLOCATIONS.

@@ -200,11 +200,12 @@ class Node:
         Used for legacy/bootstrap compatibility. The node will have no
         public key or node ID until a handshake completes.
         """
-        from urllib.parse import urlparse
+        from qrdx.endpoint import endpoint_of
 
-        parsed = urlparse(url)
-        host = parsed.hostname or "localhost"
-        port = parsed.port or 30303
+        at = endpoint_of(url)
+        if at is None:
+            raise ValueError(f"not an http(s) URL: {url!r}")
+        host, port = at
 
         node = cls.__new__(cls)
         node._public_key = None  # type: ignore[assignment]  # unknown until handshake
@@ -316,11 +317,13 @@ class Node:
         """
         Convert to an HTTP base URL for API requests.
 
-        Returns: http://<host>:<port>
+        Returns: https://<host> on port 443, http://<host>:<port> otherwise (qrdx.endpoint).
         """
         if self._address is None:
             raise ValueError("Cannot create URL without address")
-        return f"http://{self._address.ip}:{self._address.tcp_port}"
+        from qrdx.endpoint import url_of
+
+        return url_of(self._address.ip, self._address.tcp_port)
 
     # -- Identity operations ------------------------------------------------
 

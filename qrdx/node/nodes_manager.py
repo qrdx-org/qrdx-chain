@@ -559,6 +559,63 @@ class NodeInterface:
         self.db = db
 
     # -----------------------------------------------------------------
+    #  Where this node says it is reached
+    # -----------------------------------------------------------------
+
+    # Whether a URL's host resolves to a private, loopback or link-local address, by host
+    # (resolved once: every signed call asks).
+    _host_is_local: dict = {}
+
+    @classmethod
+    async def _url_is_local(cls, url: str) -> bool:
+        host = urlparse(url).hostname
+        if not host:
+            return False
+        known = cls._host_is_local.get(host)
+        if known is None:
+            try:
+                info = await asyncio.get_running_loop().getaddrinfo(
+                    host, None, family=socket.AF_INET
+                )
+                ip = ipaddress.ip_address(info[0][4][0])
+                known = ip.is_private or ip.is_loopback or ip.is_link_local
+            except (socket.gaierror, ValueError, IndexError, OSError):
+                return False  # (not remembered: the name may resolve later)
+            if len(cls._host_is_local) > 1024:
+                cls._host_is_local.clear()
+            cls._host_is_local[host] = known
+        return known
+
+    @classmethod
+    async def _advertised_url(cls, target_url: Optional[str]) -> Optional[str]:
+        """The URL this node gives a peer it calls (QRDX_SELF_URL), signed with the call: the
+        peer records it, dials it back and pushes blocks to it. A public URL goes to everyone;
+        a private one only to a peer on a private network too (to a public peer it is
+        unreachable, and refused as an unsafe URL). None for a node with no URL, and for a
+        broadcast (``target_url`` None) from a node whose URL is private."""
+        if not DENARO_SELF_URL:
+            return None
+        if not await cls._url_is_local(DENARO_SELF_URL):
+            return DENARO_SELF_URL
+        if target_url and await cls._url_is_local(target_url):
+            return DENARO_SELF_URL
+        return None
+
+    @classmethod
+    async def _signed_headers(cls, body: str, target_url: Optional[str]) -> dict:
+        """The headers that sign ``body`` as this node, with its URL when it gives one: signed
+        (x-denaro-url) and, for nodes of earlier releases, as x-peer-url. Empty in a process
+        with no node identity (a tool, not a node): its calls go unsigned."""
+        url = await cls._advertised_url(target_url)
+        try:
+            headers = await cls._identity_headers(body, {"url": url} if url else None)
+        except RuntimeError:
+            return {}
+        if url:
+            headers["x-peer-url"] = url
+        return headers
+
+    # -----------------------------------------------------------------
     #  Low-level JSON-RPC transport
     # -----------------------------------------------------------------
 
@@ -589,10 +646,7 @@ class NodeInterface:
         # and refuses a peer-only method (a block, a transaction, a handshake) without it.
         body = fastjson.dumps(payload)
         headers = {"Content-Type": "application/json"}
-        try:
-            headers.update(await self._identity_headers(body))
-        except RuntimeError:
-            pass  # no node identity in this process (a tool, not a node): the call goes unsigned
+        headers.update(await self._signed_headers(body, self.url))
         start_time = time.time()
         try:
             response = await self.client.post(rpc_url, content=body, headers=headers)
@@ -622,10 +676,7 @@ class NodeInterface:
         }
         body = fastjson.dumps(payload)
         headers = {"Content-Type": "application/json"}
-        try:
-            headers.update(await NodeInterface._identity_headers(body))
-        except RuntimeError:
-            pass
+        headers.update(await NodeInterface._signed_headers(body, None))
         return body, headers
 
     async def post_prepared(self, prepared: Tuple[str, dict]) -> Optional[dict]:
@@ -649,10 +700,7 @@ class NodeInterface:
         ]
         body = fastjson.dumps(payload)
         headers = {"Content-Type": "application/json"}
-        try:
-            headers.update(await NodeInterface._identity_headers(body))
-        except RuntimeError:
-            pass
+        headers.update(await NodeInterface._signed_headers(body, None))
         return body, headers
 
     async def _rpc_batch(self, calls: List[Tuple[str, Any]]) -> Optional[List[Any]]:
@@ -714,17 +762,12 @@ class NodeInterface:
         """
         body_str = json.dumps(data if data is not None else {})
         headers = {"Content-Type": "application/json"}
+        url = await self._advertised_url(self.url)
+        if url:
+            signed_headers_data = {**(signed_headers_data or {}), "url": url}
         headers.update(await self._identity_headers(body_str, signed_headers_data))
-
-        should_advertise = False
-        if DENARO_SELF_URL:
-            if not await self.is_url_local(DENARO_SELF_URL):
-                should_advertise = True
-            elif await self.is_url_local(self.url):
-                should_advertise = True
-
-        if should_advertise:
-            headers["x-peer-url"] = DENARO_SELF_URL
+        if url:
+            headers["x-peer-url"] = url
 
         full_url = f"{self.url}/{path}"
         result = await NodesManager.request(

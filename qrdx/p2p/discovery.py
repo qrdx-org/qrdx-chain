@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
 
+from ..endpoint import DEFAULT_NODE_PORT, rpc_url_of
 from ..logger import get_logger
 from .node import Node, NodeID, derive_node_id, hex_to_node_id, node_id_to_hex
 from .routing import (
@@ -155,7 +156,7 @@ class KademliaProtocol:
         return {
             "sender_id": self._local_node.node_id_hex,
             "sender_host": addr.ip if addr else "127.0.0.1",
-            "sender_port": addr.tcp_port if addr else 30303,
+            "sender_port": addr.tcp_port if addr else DEFAULT_NODE_PORT,
         }
 
     def _entry_from_message(self, msg: DHTMessage) -> KBucketEntry:
@@ -394,7 +395,7 @@ class KademliaDiscovery:
 
         Returns the response message, or None on failure.
         """
-        url = f"http://{host}:{port}/rpc"
+        url = rpc_url_of(host, port)
         client = self._client or httpx.AsyncClient()
         should_close = self._client is None
 
@@ -439,7 +440,7 @@ class KademliaDiscovery:
             type=DHTMessageType.PING,
             sender_id=self._local.node_id_hex,
             sender_host=addr.ip if addr else "127.0.0.1",
-            sender_port=addr.tcp_port if addr else 30303,
+            sender_port=addr.tcp_port if addr else DEFAULT_NODE_PORT,
         )
         response = await self._send_rpc(host, port, msg)
         return response is not None and response.type == DHTMessageType.PONG
@@ -460,7 +461,7 @@ class KademliaDiscovery:
             type=DHTMessageType.FIND_NODE,
             sender_id=self._local.node_id_hex,
             sender_host=addr.ip if addr else "127.0.0.1",
-            sender_port=addr.tcp_port if addr else 30303,
+            sender_port=addr.tcp_port if addr else DEFAULT_NODE_PORT,
             payload={"target": node_id_to_hex(target)},
         )
 

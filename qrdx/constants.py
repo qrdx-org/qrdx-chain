@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 from dotenv import dotenv_values
 from fastecdsa import curve
 
+from .endpoint import DEFAULT_NODE_PORT, endpoint_of, url_of
+
 # =============================================================================
 # ENVIRONMENT CONFIGURATION
 # =============================================================================
@@ -414,7 +416,7 @@ def parse_bootstrap_node(uri: str) -> ParsedBootstrapNode:
         node_id = at_match.group(2)
         host = at_match.group(3)
         port = int(at_match.group(4))
-        http_url = f"http://{host}:{port}"
+        http_url = url_of(host, port)
         return ParsedBootstrapNode(
             url=http_url,
             public_key="",  # public key obtained during handshake
@@ -434,7 +436,7 @@ def parse_bootstrap_node(uri: str) -> ParsedBootstrapNode:
             host = match.group(2)
             port = int(match.group(3))
             # Convert to HTTP URL for API connection
-            http_url = f"http://{host}:{port}"
+            http_url = url_of(host, port)
             return ParsedBootstrapNode(
                 url=http_url,
                 public_key=pubkey,
@@ -449,7 +451,7 @@ def parse_bootstrap_node(uri: str) -> ParsedBootstrapNode:
             if match:
                 host = match.group(1)
                 port = int(match.group(2))
-                http_url = f"http://{host}:{port}"
+                http_url = url_of(host, port)
                 return ParsedBootstrapNode(
                     url=http_url,
                     public_key="",
@@ -462,8 +464,7 @@ def parse_bootstrap_node(uri: str) -> ParsedBootstrapNode:
     # Standard HTTP(S) URL
     parsed = urlparse(uri)
     if parsed.scheme in ("http", "https"):
-        host = parsed.hostname or "localhost"
-        port = parsed.port or (443 if parsed.scheme == "https" else 3007)
+        host, port = endpoint_of(uri) or (parsed.hostname or "localhost", DEFAULT_NODE_PORT)
         return ParsedBootstrapNode(
             url=uri.rstrip("/"),
             public_key="",
@@ -480,13 +481,13 @@ def parse_bootstrap_node(uri: str) -> ParsedBootstrapNode:
         try:
             port = int(parts[1])
         except ValueError:
-            port = 3007
+            port = DEFAULT_NODE_PORT
     else:
         host = uri
-        port = 3007
+        port = DEFAULT_NODE_PORT
 
     return ParsedBootstrapNode(
-        url=f"http://{host}:{port}",
+        url=url_of(host, port),
         public_key="",
         host=host,
         port=port,
