@@ -105,6 +105,29 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — Anyone could slash any validator from one of its public blocks or votes (2026-12-09)
+
+**Severity: critical (consensus safety: stake and the validator set).** A slashing proof rides
+in a block body and every importer verifies it on its own (qrdx/validator/slashing_block.py);
+a verified proof costs the offender half its stake and its place, at the next epoch. Both proofs
+compared the text of what they carried, not what was signed:
+
+* **Double sign.** Two headers by one proposer for one slot with different `hash` fields, each
+  validly signed. The `hash` field was never checked against the header: one honest header and
+  a copy with another `hash` carried the same signature over the same signing root, and passed.
+* **Double vote.** Two attestations for one target epoch whose fields differed as text. One
+  honest attestation and a copy with a hex field in capitals sign the same bytes under the same
+  signature, and passed.
+
+Blocks and votes are public, so any proposer could put such a proof in its own block and eject
+any validator, or all of them. Found while widening double-sign detection to other histories;
+nothing had used it: the public testnet's chain carries no slashing proof
+(`/get_slashing_events` is empty), so the stricter rule replays every existing block alike and
+needs no fork. Now a header's `hash` must be its signing root and the two roots must differ, and
+two votes conflict only if their signing roots differ. Tests:
+`tests/test_slashing_evidence.py::test_one_header_cannot_be_made_into_a_double_sign`,
+`tests/test_surround_vote_evidence.py::test_one_vote_cannot_be_made_into_a_double_vote`.
+
 ## FIXED — A DNS seed record counted as signed by whatever key it carried (2026-12-09)
 
 **Severity: medium (peer discovery; an eclipse aid).** Every node asked three DNS seed domains

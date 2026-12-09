@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from .block_verification import verify_pos_block_proposer
+from .block_verification import reconstruct_signing_root, verify_pos_block_proposer
 
 # Block-body key carrying the slashing-evidence section (parallels BLOCK_ATTESTATIONS_KEY).
 BLOCK_SLASHING_KEY = "slashing_evidence"
@@ -86,6 +86,19 @@ def verify_double_sign_evidence(evidence: Dict[str, Any]) -> Tuple[bool, str]:
     hash_b = hb.get("hash") or hb.get("block_hash")
     if not hash_a or not hash_b or hash_a == hash_b:
         return False, "headers have equal/absent hashes (not conflicting)"
+    # Two blocks are two signing roots. The ``hash`` fields are only what the headers say: one
+    # honest header and a copy with another ``hash`` carried the same signature over the same
+    # root, and passed as a double sign — anyone could have slashed any validator from one of
+    # its public blocks.
+    try:
+        root_a, root_b = reconstruct_signing_root(ha), reconstruct_signing_root(hb)
+    except Exception as e:  # noqa: BLE001 — a malformed header is no proof
+        return False, f"a header's signing root cannot be computed: {e}"
+    for name, stated, root in (("header_a", hash_a, root_a), ("header_b", hash_b, root_b)):
+        if str(stated).lower().removeprefix("0x") != root.hex():
+            return False, f"{name}'s hash is not its signing root"
+    if root_a == root_b:
+        return False, "the headers are one signed block (not conflicting)"
     ok_a, err_a = verify_pos_block_proposer(ha, pa)
     if not ok_a:
         return False, f"header_a signature invalid: {err_a}"
@@ -123,7 +136,7 @@ def attestation_equivocation(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[s
         sb, tb = int(b["source_epoch"]), int(b["target_epoch"])
     except (KeyError, TypeError, ValueError):
         return None
-    if ta == tb and _vote_data(a) != _vote_data(b):
+    if ta == tb and _signed_vote(a) != _signed_vote(b):
         # Only FFG votes (both checkpoint roots signed) are compared: a copy missing them is the
         # same vote seen through a store that dropped fields, not a second vote.
         if not (a.get("target_root") and b.get("target_root")):
@@ -134,9 +147,22 @@ def attestation_equivocation(a: Dict[str, Any], b: Dict[str, Any]) -> Optional[s
     return None
 
 
+def _signed_vote(att: Dict[str, Any]) -> Any:
+    """What an attestation signs: its signing root. Two votes are two only if they sign
+    different data — compared as text, one vote with a hex field in capitals (or a root written
+    ``0x…``) was a second vote over the same signature, and anyone could make a double vote of
+    any validator's public attestation."""
+    from .attestation import Attestation
+
+    try:
+        return Attestation.from_dict({**att, "signature": ""}).signing_root
+    except Exception:  # noqa: BLE001 — unparseable: compared as text, and it cannot verify
+        return _vote_data(att)
+
+
 def _vote_data(att: Dict[str, Any]) -> Tuple[Any, ...]:
-    """Everything an attestation signs, so two signatures over different data never compare
-    equal (re-sending one attestation is not a double vote)."""
+    """Everything an attestation signs, as text (``_signed_vote``'s fallback for an attestation
+    that does not parse)."""
     return tuple(
         str(att.get(k, ""))
         for k in (

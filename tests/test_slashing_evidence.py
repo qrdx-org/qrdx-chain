@@ -101,6 +101,10 @@ def test_forged_signature_rejected():
     h2["state_root"] = "99" * 32
     ev = make_double_sign_evidence(h1, h2)
     ok, err = verify_double_sign_evidence(ev)
+    assert not ok and "signing root" in err  # its hash no longer names what it holds
+    h2["hash"] = reconstruct_signing_root(h2).hex()  # restated: the signature still fails
+    ev = make_double_sign_evidence(h1, h2)
+    ok, err = verify_double_sign_evidence(ev)
     assert not ok and "signature invalid" in err
 
 
@@ -147,3 +151,27 @@ async def test_record_block_evidence_is_deterministic(db):
     again = await record_block_slashing_evidence(db, block)
     assert again == 0
     assert len(await db.get_slashing_events(addr)) == 1
+
+
+def test_one_header_cannot_be_made_into_a_double_sign():
+    """A block's hash is its signing root. One honest header and a copy with another ``hash``
+    (or a hex field rewritten in capitals, which signs the same bytes) are one signed block:
+    the proof compared the ``hash`` fields, so anyone could slash any validator from one of
+    its public blocks."""
+    from qrdx.validator.slashing_block import verified_offence
+
+    key = PQPrivateKey.generate()
+    honest, _ = _signed_header(key, slot=9)
+    relabelled = {**honest, "hash": "00" * 32}
+    capitals = {**honest, "parent_hash": honest["parent_hash"].upper()}
+    stated = {**capitals, "hash": "11" * 32}
+    for copy in (relabelled, capitals, stated):
+        ev = make_double_sign_evidence(honest, copy)
+        ok, err = verify_double_sign_evidence(ev)
+        assert not ok, copy
+        assert verified_offence(ev) is None
+    ok, err = verify_double_sign_evidence(make_double_sign_evidence(honest, relabelled))
+    assert "signing root" in err
+    # Two real blocks still convict.
+    other, _ = _signed_header(key, slot=9, state_root="99" * 32)
+    assert verify_double_sign_evidence(make_double_sign_evidence(honest, other)) == (True, "")

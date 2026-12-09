@@ -76,7 +76,7 @@ def test_another_networks_headers_are_not_slashing_evidence_here():
         assert verify_double_sign_evidence(evidence)[0]          # genuine on its own network
     with cs.use_spec(NET_B):
         ok, err = verify_double_sign_evidence(evidence)
-        assert not ok and "signature invalid" in err
+        assert not ok and ("signature invalid" in err or "signing root" in err)
 
 
 def test_an_attestation_signed_on_one_network_does_not_verify_on_another():

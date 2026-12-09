@@ -157,3 +157,21 @@ async def test_surround_vote_records_and_enforces_50pct():
     finally:
         await db.connection.close()
         os.remove(path)
+
+
+def test_one_vote_cannot_be_made_into_a_double_vote():
+    """Two votes are two only if they sign different data. A copy of one public attestation
+    with a hex field in capitals signs the same bytes, under the same signature: compared as
+    text it was a second vote, and anyone could slash any validator."""
+    from qrdx.validator.slashing_block import verified_offence
+
+    key = PQPrivateKey.generate()
+    a = _signed_att(key, slot=16, epoch=2, block_hash="ab" * 32, source=1, target=2)
+    for field in ("block_hash", "target_root", "source_root"):
+        b = {**a, field: a[field].upper()}
+        assert attestation_equivocation(a, b) is None, field
+        ev = make_attestation_evidence(a, b, _pub(key))
+        ok, _err = verify_attestation_evidence(ev)
+        assert not ok and verified_offence(ev) is None, field
+    b = {**a, "target_root": "0x" + a["target_root"]}
+    assert not verify_attestation_evidence(make_attestation_evidence(a, b, _pub(key)))[0]
