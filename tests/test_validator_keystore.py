@@ -199,3 +199,23 @@ def test_restoring_a_key_without_its_public_key_has_no_identity():
     restored = PQPrivateKey.from_bytes(key.to_bytes())
     with pytest.raises(Exception):  # noqa: B017 - any refusal, never a random identity
         _ = restored.public_key.to_address()
+
+
+def test_a_keystore_gets_a_new_password_for_the_same_key(tmp_path):
+    """scripts/validator/keystore.py rekey (docs/RUNBOOK.md, "Rotate a key")."""
+    script = Path(__file__).resolve().parents[1] / "scripts" / "validator" / "keystore.py"
+    p1, p2 = tmp_path / "p1", tmp_path / "p2"
+    p1.write_text("the first password\n")
+    p2.write_text("the second password\n")
+    wallet = PQWallet(PQPrivateKey.generate())
+    K.write_keystore(wallet, "the first password", tmp_path / "a.json")
+    r = subprocess.run([sys.executable, str(script), "rekey", "--in", str(tmp_path / "a.json"),
+                        "--out", str(tmp_path / "b.json"), "--password-file", str(p1),
+                        "--new-password-file", str(p2)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    again = K.load_validator_wallet(tmp_path / "b.json", "the second password",
+                                    allow_plaintext=False)
+    assert again.address == wallet.address
+    with pytest.raises(K.ValidatorKeyError):
+        K.load_validator_wallet(tmp_path / "b.json", "the first password", allow_plaintext=False)
+    assert stat.S_IMODE((tmp_path / "b.json").stat().st_mode) == 0o600

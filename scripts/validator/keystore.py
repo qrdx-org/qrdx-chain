@@ -9,6 +9,7 @@ scrypt and AES-256-GCM, bound to the address and public key it holds.
     python scripts/validator/keystore.py encrypt --in validator.json --out validator.keystore.json
     python scripts/validator/keystore.py upgrade --in old.keystore.json --out validator.keystore.json
     python scripts/validator/keystore.py check validator.keystore.json
+    python scripts/validator/keystore.py rekey --in validator.keystore.json --out new.keystore.json
 
 Passwords are asked for (twice for a new one) unless ``--password-file`` names a file holding
 one. Run the node with ``QRDX_VALIDATOR_WALLET`` at the keystore and ``QRDX_VALIDATOR_PASSWORD_FILE``
@@ -84,6 +85,25 @@ def cmd_upgrade(args) -> int:
     return 0
 
 
+def cmd_rekey(args) -> int:
+    """The same key under a new password (docs/RUNBOOK.md, "Rotate a key")."""
+    old = _password(args, new=False, prompt="the keystore's current password")
+    wallet = load_validator_wallet(args.infile, old, allow_plaintext=False)
+    if args.new_password_file:
+        text = Path(args.new_password_file).read_text(encoding="utf-8")
+        new = text[:-1] if text.endswith("\n") else text
+        if len(new) < MIN_PASSWORD:
+            raise SystemExit(f"use a password of at least {MIN_PASSWORD} characters")
+    else:
+        args.password_file = None
+        new = _password(args, new=True, prompt="the new password")
+    if new == old:
+        raise SystemExit("the new password is the old one")
+    _write(wallet, new, args.out)
+    print(f"point the node at {args.out} and its new password, then delete {args.infile}")
+    return 0
+
+
 def cmd_check(args) -> int:
     wallet = load_validator_wallet(args.path, _password(args, new=False), allow_plaintext=False)
     print(f"ok: {args.path} opens, and its key signs as {wallet.address}")
@@ -105,13 +125,21 @@ def main(argv=None) -> int:
     p.add_argument("--out", required=True)
     p = sub.add_parser("check", help="open a keystore and check its key")
     p.add_argument("path")
-    for name in ("new", "encrypt", "upgrade", "check"):
+    p = sub.add_parser("rekey", help="the same key under a new password")
+    p.add_argument("--in", dest="infile", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--new-password-file", help="read the new password from this file")
+    for name in ("new", "encrypt", "upgrade", "check", "rekey"):
         sub.choices[name].add_argument("--password-file", help="read the password from this file")
     args = ap.parse_args(argv)
     try:
-        return {"new": cmd_new, "encrypt": cmd_encrypt, "upgrade": cmd_upgrade, "check": cmd_check}[
-            args.cmd
-        ](args)
+        return {
+            "new": cmd_new,
+            "encrypt": cmd_encrypt,
+            "upgrade": cmd_upgrade,
+            "check": cmd_check,
+            "rekey": cmd_rekey,
+        }[args.cmd](args)
     except (ValidatorKeyError, FileExistsError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2

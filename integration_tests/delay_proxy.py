@@ -9,13 +9,18 @@ reorders a stream. ``--mbps`` also caps each direction's rate.
 
     python -m integration_tests.delay_proxy --delay-ms 25 --jitter-ms 5 \\
         0.0.0.0:3407=172.31.0.10:3407 0.0.0.0:13407=172.31.0.10:13407
+
+``--deny-file`` cuts the link for some callers: a file of source addresses, one a line, re-read
+as it changes. A caller listed there is refused, and what it has open is closed — a network
+partition, healed by emptying the file (integration_tests/partition.py).
 """
 
 import argparse
 import asyncio
+import os
 import random
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 CHUNK = 256 * 1024
 
@@ -74,19 +79,73 @@ class Link:
         await asyncio.gather(read(), write())
 
 
-async def serve(listen: str, target: str, link: Link) -> asyncio.AbstractServer:
+class Gate:
+    """Who may cross (``--deny-file``): the denied sources, and every open connection by its
+    source, so that a new denial closes what is already open."""
+
+    def __init__(self, path: Optional[str]):
+        self.path = path
+        self.denied: Set[str] = set()
+        self.open: Dict[int, Tuple[str, List[asyncio.StreamWriter]]] = {}
+        self._mtime: Optional[float] = None
+
+    def allows(self, source: str) -> bool:
+        return source not in self.denied
+
+    def reload(self) -> None:
+        if not self.path:
+            return
+        try:
+            mtime = os.stat(self.path).st_mtime
+        except OSError:
+            mtime = None
+        if mtime == self._mtime:
+            return
+        self._mtime = mtime
+        try:
+            with open(self.path) as fh:
+                self.denied = {line.strip() for line in fh if line.strip()}
+        except OSError:
+            self.denied = set()
+        for source, writers in list(self.open.values()):
+            if source in self.denied:
+                for w in writers:
+                    try:
+                        w.close()
+                    except Exception:
+                        pass
+        print(f"denied: {sorted(self.denied) or 'nobody'}", flush=True)
+
+    async def watch(self) -> None:
+        while True:
+            self.reload()
+            await asyncio.sleep(0.25)
+
+
+async def serve(
+    listen: str, target: str, link: Link, gate: Optional[Gate] = None
+) -> asyncio.AbstractServer:
     host, port = listen.rsplit(":", 1)
     to_host, to_port = target.rsplit(":", 1)
+    gate = gate or Gate(None)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername") or ("", 0)
+        source = str(peer[0])
+        if not gate.allows(source):
+            writer.close()
+            return
         try:
             up_reader, up_writer = await asyncio.open_connection(to_host, int(to_port))
         except OSError:
             writer.close()
             return
+        key = id(writer)
+        gate.open[key] = (source, [writer, up_writer])
         try:
             await asyncio.gather(link.carry(reader, up_writer), link.carry(up_reader, writer))
         finally:
+            gate.open.pop(key, None)
             for w in (writer, up_writer):
                 try:
                     w.close()
@@ -101,15 +160,18 @@ async def main(argv: Optional[List[str]] = None) -> None:
     p.add_argument("--delay-ms", type=float, default=25.0, help="one-way delay")
     p.add_argument("--jitter-ms", type=float, default=0.0)
     p.add_argument("--mbps", type=float, default=None, help="each direction's rate cap")
+    p.add_argument("--deny-file", default=None, help="source addresses refused (a partition)")
     p.add_argument("routes", nargs="+", help="listen_host:port=target_host:port")
     args = p.parse_args(argv)
     link = Link(args.delay_ms / 1000, args.jitter_ms / 1000, args.mbps)
+    gate = Gate(args.deny_file)
+    gate.reload()
     servers = []
     for route in args.routes:
         listen, target = route.split("=", 1)
-        servers.append(await serve(listen, target, link))
+        servers.append(await serve(listen, target, link, gate))
     print(f"delaying {', '.join(args.routes)} by {args.delay_ms} ms ± {args.jitter_ms}", flush=True)
-    await asyncio.gather(*(s.serve_forever() for s in servers))
+    await asyncio.gather(gate.watch(), *(s.serve_forever() for s in servers))
 
 
 if __name__ == "__main__":

@@ -65,6 +65,28 @@ class ContainerHosts:
         # Directories mounted at their own paths besides the tree (an editable py-evm).
         self.extra_mounts = list(extra_mounts or [])
         self._ready = False
+        # Each link's deny file (delay_proxy --deny-file), inside the mounted tree: a partition
+        # is written here and the links apply it (``partition`` / ``heal``).
+        self.deny_dir = DATA_DIR / "links"
+
+    def deny_file(self, spec: NodeSpec) -> str:
+        return str(self.deny_dir / f"link{spec.node_id}.deny")
+
+    def partition(self, groups: List[List[NodeSpec]]) -> None:
+        """Cut the network into ``groups``: a node's link refuses every node outside its group
+        (and closes what they have open with it)."""
+        everyone = [s for g in groups for s in g]
+        for group in groups:
+            outside = [self.node_ip(s) for s in everyone if s not in group]
+            for spec in group:
+                with open(self.deny_file(spec), "w") as fh:
+                    fh.write("\n".join(outside) + "\n")
+
+    def heal(self, specs: List[NodeSpec]) -> None:
+        """Every link lets everyone through again."""
+        for spec in specs:
+            with open(self.deny_file(spec), "w") as fh:
+                fh.write("")
 
     @staticmethod
     def node_ip(spec: NodeSpec) -> str:
@@ -135,12 +157,16 @@ class ContainerNode:
             f"0.0.0.0:{port}={node_ip}:{port}"
             for port in (spec.node_port, spec.node_port + P2P_OFFSET)
         ]
+        os.makedirs(h.deny_dir, exist_ok=True)
+        with open(h.deny_file(spec), "w") as fh:
+            fh.write("")
         link = [
             "run", "-d", "--rm", "--name", self.link, "--network", NETWORK, "--ip", link_ip,
             "--cpus", "1", "--user", f"{os.getuid()}:{os.getgid()}", *self._mounts(),
             "-w", self.project_root, "-e", f"PYTHONPATH={self.project_root}",
             "--entrypoint", "python", h.image, "-m", "integration_tests.delay_proxy",
             "--delay-ms", str(h.delay_ms), "--jitter-ms", str(h.jitter_ms),
+            "--deny-file", h.deny_file(spec),
         ]
         if h.mbps:
             link += ["--mbps", str(h.mbps)]
