@@ -105,6 +105,20 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — Every node held ~1.4 GB of transactions for its peers (2026-12-09)
+
+**Severity: high (memory; an out-of-memory kill under load).** Found by a soak at 300
+transactions a second, watching each node's memory (`qrdx_process_resident_bytes`, and
+`QRDX_MEMORY_PROFILE`, which traces Python's allocations): anonymous memory climbed ~100 MB a
+minute while Python's own allocations stayed under 200 MB. The peer transport holds the
+transactions it has seen so it can answer peers' requests for a block's operations, and it kept
+262,144 of them — at a 3.3 KB signature and a 1.9 KB key each, ~1.4 GB, full after ~15 minutes
+at that rate. The pool is now bounded by its bytes too (`QRDX_P2P_POOL_MB`, 256 by default: over
+20 s of transactions at 2,000 a second; a peer asks within a block's time). The same soak then
+levels off at ~700 MB a node. Allocator arenas were ruled out (`MALLOC_ARENA_MAX=2` grew the
+same). It does not by itself explain the public testnet's restarts: its traffic is light, so
+its pool fills over days.
+
 ## FIXED — A new node crashed on its first start; default seeds did not exist (2026-12-09)
 
 Found by the mainnet rehearsal (`integration_tests/mainnet_rehearsal.py`). A node whose

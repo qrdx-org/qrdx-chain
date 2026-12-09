@@ -636,7 +636,8 @@ running the launch path itself:
 | 7 | Startup says where its time goes (`[startup] ready in …`); the DHT bootstrap no longer holds the node's HTTP server until every seed answers or times out | **done**. The public testnet's ~60 s restarts are now visible in its log |
 | 7 | The adversarial harness: a network partition | **done**, passes (`QRDX_NUM_VALIDATORS=4 python -m integration_tests.partition`, 5 containers behind links that cut and heal): validator 0 cut off — the other 3/4 of the stake kept finalizing, one chain 5 s after the heal; an even split — neither side finalized, one chain 8 s after the heal and finality resumed; nobody slashed, every validator signing again |
 | 7 | The adversarial harness: a long-range branch (old keys rebuilding history from far back) | next |
-| 7 | A long run watching memory (`qrdx_process_resident_bytes`): the public testnet's node restarts every 8–53 minutes, cause unknown (docs/KNOWN_ISSUES.md) | next; needs the node's exit code and logs |
+| 7 | A long run watching memory (`qrdx_process_resident_bytes`; `QRDX_MEMORY_PROFILE` traces allocations) | **done**: found every node holding ~1.4 GB of transactions for its peers under load (a count-bounded pool of 262,144 PQ-signed transactions); bounded by bytes now (`QRDX_P2P_POOL_MB`, 256), the soak levels off at ~700 MB a node |
+| 7 | The public testnet's node restarts every 8–53 minutes (docs/KNOWN_ISSUES.md) | open: its traffic is too light for the pool to explain it; needs the node's exit code and logs |
 | 7 | Operator runbooks: validator operations, incident response, key rotation | **done** (docs/RUNBOOK.md: an entry per alert; `scripts/validator/keystore.py rekey` for a new keystore password) |
 | 7 | Decisions this pass surfaced: the perps settlement asset (one collateral unit is counted as one dollar), mainnet's seeds, the release's genesis pin (`PINNED_NETWORKS`, printed by `ceremony build`) | **yours** |
 

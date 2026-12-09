@@ -416,3 +416,22 @@ def test_a_block_is_bounded():
         a.send_block(b"")
     with pytest.raises(ValueError):
         a.send_block(b"x" * (15 * 1024 * 1024 + 1))
+
+
+def test_the_pool_held_for_peers_is_bounded_by_its_bytes(monkeypatch):
+    """262,144 transactions held for peers' requests (a 3.3 KB signature and a 1.9 KB key each)
+    were ~1.4 GB of every node's memory under load: the pool is bounded by its bytes too
+    (QRDX_P2P_POOL_MB, read when the service starts)."""
+    monkeypatch.setenv("QRDX_P2P_POOL_MB", "1")
+    svc, _addr = _service()
+    try:
+        items = [(f"{i:064x}", b"x" * 5_400) for i in range(1_000)]   # ~5.4 MB offered
+        svc.hold(items)
+        stats = svc.stats()
+        assert stats["pool_bytes"] <= 1024 * 1024
+        assert stats["pool"] == stats["pool_bytes"] // 5_400
+        # The newest are the ones kept.
+        svc.hold([(f"{2_000:064x}", b"y" * 5_400)])
+        assert svc.stats()["pool_bytes"] <= 1024 * 1024
+    finally:
+        svc.stop()

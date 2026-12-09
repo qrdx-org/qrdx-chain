@@ -48,8 +48,14 @@ use crate::tx;
 use proto::Message;
 use session::{Chain, Established, Identity};
 
-/// Transactions kept to answer peers' requests, and hashes remembered as handled.
+/// Transactions kept to answer peers' requests, and hashes remembered as handled. The pool is
+/// bounded by its bytes too (``QRDX_P2P_POOL_MB``, default ``POOL_MB``): a transaction carries a
+/// 3.3 KB signature and a 1.9 KB key, and 262,144 of them held ~1.4 GB of every node's memory
+/// (found by a soak at 300 transactions a second, 2026-12-09). A peer asks for a block's
+/// operations within seconds of the block; 256 MiB is over 20 s of transactions at 2,000 a
+/// second.
 const POOL_CAPACITY: usize = 262_144;
+const POOL_MB: usize = 256;
 const SEEN_CAPACITY: usize = 1_048_576;
 /// Messages queued to one peer before more are dropped (a peer that does not read).
 const PEER_QUEUE: usize = 4096;
@@ -99,10 +105,6 @@ impl<K: Eq + Hash + Copy, V> Bounded<K, V> {
             }
         }
         true
-    }
-
-    fn get(&self, k: &K) -> Option<&V> {
-        self.map.get(k)
     }
 
     fn contains(&self, k: &K) -> bool {
@@ -193,10 +195,67 @@ struct Stats {
     votes_new: AtomicU64,
 }
 
+/// Transactions held to answer peers, the oldest let go first past ``cap`` of them or
+/// ``max_bytes`` of their bytes.
+struct TxPool {
+    map: HashMap<[u8; 32], Arc<Vec<u8>>>,
+    order: VecDeque<[u8; 32]>,
+    bytes: usize,
+    cap: usize,
+    max_bytes: usize,
+}
+
+impl TxPool {
+    fn new(cap: usize, max_bytes: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            cap,
+            max_bytes: max_bytes.max(1),
+        }
+    }
+
+    fn from_env() -> Self {
+        let mb = std::env::var("QRDX_P2P_POOL_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&mb| mb > 0)
+            .unwrap_or(POOL_MB);
+        Self::new(POOL_CAPACITY, mb * 1024 * 1024)
+    }
+
+    fn insert(&mut self, k: [u8; 32], v: Arc<Vec<u8>>) -> bool {
+        let len = v.len();
+        if self.map.insert(k, v).is_some() {
+            return false;
+        }
+        self.bytes += len;
+        self.order.push_back(k);
+        while self.order.len() > self.cap || (self.bytes > self.max_bytes && self.order.len() > 1)
+        {
+            if let Some(old) = self.order.pop_front() {
+                if let Some(gone) = self.map.remove(&old) {
+                    self.bytes -= gone.len();
+                }
+            }
+        }
+        true
+    }
+
+    fn get(&self, k: &[u8; 32]) -> Option<&Arc<Vec<u8>>> {
+        self.map.get(k)
+    }
+
+    fn contains(&self, k: &[u8; 32]) -> bool {
+        self.map.contains_key(k)
+    }
+}
+
 /// What the transport remembers of transactions: those it holds to answer peers' requests, the
 /// hashes it has handled, and those it asked a peer for. One lock, so no order to get wrong.
 struct Memory {
-    pool: Bounded<[u8; 32], Arc<Vec<u8>>>,
+    pool: TxPool,
     seen: Bounded<[u8; 32], ()>,
     requested: HashMap<[u8; 32], Instant>,
     pruned: Instant,
@@ -783,7 +842,7 @@ impl NetService {
             peers: Mutex::new(HashMap::new()),
             allowed: RwLock::new(None),
             memory: Mutex::new(Memory {
-                pool: Bounded::new(POOL_CAPACITY),
+                pool: TxPool::from_env(),
                 seen: Bounded::new(SEEN_CAPACITY),
                 requested: HashMap::new(),
                 pruned: Instant::now(),
@@ -1185,7 +1244,11 @@ impl NetService {
             d.set_item(k, v.load(Ordering::Relaxed))?;
         }
         d.set_item("peers", self.shared.peers.lock().unwrap().len())?;
-        d.set_item("pool", self.shared.memory.lock().unwrap().pool.map.len())?;
+        {
+            let memory = self.shared.memory.lock().unwrap();
+            d.set_item("pool", memory.pool.map.len())?;
+            d.set_item("pool_bytes", memory.pool.bytes)?;
+        }
         Ok(d)
     }
 

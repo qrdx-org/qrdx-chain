@@ -579,6 +579,9 @@ async def startup():
 
     clock = _StartupClock()
     logger.info("Starting Denaro Node Server...")
+    from . import memory_profile
+
+    memory_profile.start()  # (QRDX_MEMORY_PROFILE: off unless asked for)
 
     # Consensus comes from the chain spec alone on a non-dev network. An environment setting that
     # tries to change it would make this node apply different rules from its network.
@@ -1173,6 +1176,8 @@ async def startup():
 
     if gc_policy.install():
         app.state.gc_task = asyncio.create_task(gc_policy.run())
+    if memory_profile.interval_seconds():
+        app.state.memory_profile_task = asyncio.create_task(memory_profile.run())
 
     logger.info(f"Denaro node server started on http://{DENARO_NODE_HOST}:{DENARO_NODE_PORT}")
     logger.info(clock.report())

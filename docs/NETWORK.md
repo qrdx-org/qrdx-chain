@@ -158,6 +158,7 @@ for randomized params, and a forgery the transport calls valid being refused).
 | `QRDX_P2P_HOST` | `0.0.0.0` | the address it listens on |
 | `QRDX_P2P_MAX_PEERS` | 64 | |
 | `QRDX_P2P_THREADS` | 4 | the runtime's threads (signatures use rayon's pool) |
+| `QRDX_P2P_POOL_MB` | 256 | the transactions held to answer peers' requests, by their bytes (and at most 262,144); the oldest go first. Counted only by number, they held ~1.4 GB of a node's memory under load |
 
 A node finds a peer's transport at the host of the peer's HTTP URL, on the peer's HTTP port
 plus the offset. Open that port between nodes. When the native module is missing, or the
