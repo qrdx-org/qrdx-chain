@@ -654,7 +654,7 @@ def _list_market(
         if listing.get("liquidity") is not None:
             vault = market_maker_address(m.id)
             self.clearinghouse.create_user_vault(
-                proposer,
+                str(listing.get("liquidity_from") or proposer),
                 vault,
                 f"{m.id} liquidity",
                 Decimal(str(listing["liquidity"])),

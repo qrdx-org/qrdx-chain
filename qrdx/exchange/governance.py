@@ -290,6 +290,10 @@ class Governance:
         if len(memo) > MAX_MEMO:
             raise GovernanceError(f"memo is limited to {MAX_MEMO} characters")
         body = self._check_action(action, params, height)
+        if action == "list_market" and "liquidity" in body:
+            # Whose perps collateral makes the book: the proposer's account as it signs (the
+            # clearinghouse keys accounts by the sender as signed; ``proposer`` is lowercased).
+            body["liquidity_from"] = sender
         weights = {a: Decimal(w) for a, w in committee.items() if Decimal(w) > 0}
         total = sum(weights.values(), ZERO)
         if total <= 0:

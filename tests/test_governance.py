@@ -572,3 +572,26 @@ async def test_a_system_spend_debits_the_wallet_in_the_ledger_and_conserves_valu
         for s in ("", "-wal", "-shm"):
             if os.path.exists(path + s):
                 os.remove(path + s)
+
+
+# ── a listing's book, from the proposer's account as it signs ──────────────────────────────
+
+def test_a_listing_is_funded_from_the_proposers_account_as_it_signs():
+    """Proposals keep the proposer lowercased, but the clearinghouse keys an account by the
+    sender as signed: a checksummed validator's listing failed live with 'exceeds the
+    withdrawable 0' — the lowercased account holds nothing."""
+    c = Chain()
+    mixed = "0xPQ" + "aB" * 32
+    c.m.oracle_committee = {mixed.lower(): D(1)}
+    c.m.clearinghouse.deposit(mixed, D(50_000))
+    ok, res = c.propose(sender=mixed, action="list_market", base_token="AVAX", liquidity="15000")
+    assert ok, res
+    assert res["params"]["liquidity_from"] == mixed
+    pid = res["proposal_id"]
+    assert c.vote(mixed, pid)[0]
+    run = c.tx(mixed, ExchangeOpType.GOV_EXECUTE, proposal_id=pid)
+    c.block(run, height=c.gov.proposals[pid].timelock_ends)
+    assert run.success, run.error
+    vault = run.result["liquidity_vault"]
+    assert c.m.clearinghouse.user_vaults[vault].leader == mixed
+    assert c.m.clearinghouse.accounts[mixed].collateral == 50_000 - 15_000
