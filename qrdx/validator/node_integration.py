@@ -1320,6 +1320,17 @@ class ValidatorNode:
         refresh = max(1.0, float(constants.PERP_ORACLE_VOTE_MAX_AGE) / 4)
         last_content: Any = None
         last_at = 0.0
+        warned_at = float("-inf")
+
+        def warn(what: str) -> None:
+            # Visible, at most every five minutes: a validator whose votes were refused or
+            # failed said so only at DEBUG, while the chain's oracle price grew a day old.
+            nonlocal warned_at
+            now = time.monotonic()
+            if now - warned_at >= 300.0:
+                warned_at = now
+                logger.warning(f"oracle vote {what}")
+
         while self._running:
             try:
                 await asyncio.sleep(1.0)
@@ -1344,11 +1355,11 @@ class ValidatorNode:
                 if ok:
                     last_content, last_at = content, now
                 else:
-                    logger.debug(f"oracle vote not admitted: {err}")
+                    warn(f"not admitted: {err}")
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.debug(f"oracle vote skipped: {e}")
+                warn(f"failed: {type(e).__name__}: {e}")
 
     async def _oracle_vote(self):
         """This validator's vote, when it sits on the oracle committee: USD prices from its feed

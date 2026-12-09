@@ -590,3 +590,113 @@ async def test_a_validators_vote_carries_perp_prices_and_rotates_past_the_cap(se
     first, second = await node._oracle_vote(), await node._oracle_vote()
     assert first.params["prices"] == {"BTC": "30000", "BTC:perp": "30010", "ETH": "2000"}
     assert second.params["prices"] == {"BTC": "30000", "ETH": "2000", "ETH:perp": "2001"}
+
+
+# ── the exchanges feed ──────────────────────────────────────────────────────────────────
+
+def _feed(monkeypatch, answer):
+    """An ExchangePriceFeed whose sources answer with ``answer(url)`` (an httpx.Response or
+    an exception), with no background thread: rounds run when the test calls them."""
+    import httpx
+
+    from qrdx.validator import price_feed as pf
+
+    calls = []
+
+    def get(url, timeout):
+        calls.append(url)
+        out = answer(url)
+        if isinstance(out, Exception):
+            raise out
+        out.request = httpx.Request("GET", url)
+        return out
+
+    monkeypatch.setattr(httpx, "get", get)
+    feed = pf.ExchangePriceFeed(interval=5.0, max_age=30.0, timeout=1.0, start=False)
+    return feed, calls
+
+
+def _price_for(url):
+    import httpx
+
+    if "coinbase" in url:
+        return httpx.Response(200, json={"data": {"amount": "100"}})
+    if "kraken" in url:
+        return httpx.Response(200, json={"result": {"X": {"c": ["102"]}}})
+    return httpx.Response(200, json={"price": "101"})
+
+
+def test_the_exchanges_feed_votes_the_median_of_the_sources_that_answered(monkeypatch):
+    feed, _ = _feed(monkeypatch, _price_for)
+    assert feed.prices(["BTC"]) == {}  # (asked for: fetched from the next round)
+    feed._round()
+    assert feed.prices(["BTC", "qBTC"]) == {"BTC": Decimal("101"), "qBTC": Decimal("101")}
+    status = feed.status()
+    assert set(status["sources"]) == {"api.coinbase.com", "api.kraken.com", "api.binance.com"}
+    assert all(s["up"] for s in status["sources"].values())
+
+
+def test_a_rate_limited_source_is_left_alone_and_the_others_still_price(monkeypatch):
+    import httpx
+
+    def answer(url):
+        if "binance" in url:
+            return httpx.Response(429, headers={"retry-after": "120"})
+        if "kraken" in url:
+            return httpx.ConnectError("no route to host")
+        return _price_for(url)
+
+    feed, calls = _feed(monkeypatch, answer)
+    feed.prices(["BTC"])
+    feed._round()
+    assert feed.prices(["BTC"]) == {"BTC": Decimal("100")}
+    src = feed.status()["sources"]
+    assert not src["api.binance.com"]["up"] and src["api.binance.com"]["error"] == "HTTP 429"
+    assert "ConnectError" in src["api.kraken.com"]["error"]
+    # The next round does not ask them again (backoff; Retry-After 120 s for the one).
+    calls.clear()
+    feed._round()
+    assert calls == ["https://api.coinbase.com/v2/prices/BTC-USD/spot"]
+    assert feed._sources["api.binance.com"]["until"] - __import__("time").time() > 100
+
+
+def test_a_feed_with_no_source_warns_and_votes_nothing(monkeypatch, caplog):
+    import httpx
+
+    feed, _ = _feed(monkeypatch, lambda url: httpx.Response(451))
+    feed.prices(["ETH"])
+    with caplog.at_level("WARNING"):
+        feed._round()
+    assert feed.prices(["ETH"]) == {}
+    assert any("no fresh price for ETH" in r.getMessage() for r in caplog.records)
+
+
+def test_a_round_takes_one_timeout_not_one_per_source(monkeypatch):
+    """Sources asked one after another: a few that hang aged every price past max_age."""
+    import time as _time
+
+    def slow(url):
+        _time.sleep(0.3)
+        return _price_for(url)
+
+    feed, _ = _feed(monkeypatch, slow)
+    feed.prices(["BTC", "ETH", "SOL", "BTC:perp", "ETH:perp", "SOL:perp"])
+    started = _time.monotonic()
+    feed._round()
+    assert _time.monotonic() - started < 0.3 * 18 / 4  # 18 asks, 8 at a time
+    assert len(feed.prices(["BTC", "ETH", "SOL"])) == 3
+
+
+def test_the_feeds_state_is_exported():
+    from qrdx.node import health_gauges
+
+    class _Feed:
+        def status(self):
+            return {"prices": {"BTC": 4.0}, "sources": {"api.coinbase.com": {"up": False}}}
+
+    assert health_gauges.oracle_feed(_Feed()) == [
+        ("qrdx_oracle_feed_age_seconds", 4.0, {"symbol": "BTC"}),
+        ("qrdx_oracle_feed_source_up", 0, {"source": "api.coinbase.com"}),
+    ]
+    names = {g[0] for g in health_gauges.process()}
+    assert {"qrdx_process_resident_bytes", "qrdx_process_open_fds"} <= names

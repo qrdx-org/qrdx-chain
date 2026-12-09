@@ -182,3 +182,25 @@ groups:
         annotations:
           summary: "{{ $labels.market }} oracle price is {{ $value | humanizeDuration }} old"
           description: "Validators' price votes are not arriving. At PERP_ORACLE_STALE_SECONDS (300 s by default) the market refuses new exposure."
+
+      # This validator's own feed (QRDX_ORACLE_FEED=exchanges) has no fresh price: it votes
+      # none. Its node log names the sources failing (rate limits, regional blocks, no route).
+      - alert: OracleFeedStale
+        expr: qrdx_oracle_feed_age_seconds > 60
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "This validator's {{ $labels.symbol }} price is {{ $value | humanizeDuration }} old"
+          description: "Its feed's sources are not answering (qrdx_oracle_feed_source_up); it is not voting that price."
+
+      # A node using several GB more than it did is on its way to being killed for memory: it
+      # restarts with nothing in its own log.
+      - alert: NodeMemoryHigh
+        expr: qrdx_process_resident_bytes > 8e9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "QRDX node resident memory is {{ $value | humanize1024 }}B"
+          description: "Watch for a climb between restarts (qrdx_uptime_seconds resetting): an out-of-memory kill."

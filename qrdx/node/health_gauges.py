@@ -46,6 +46,26 @@ async def validator(node: Any) -> List[Gauge]:
         slot, epoch = await protection.latest(node.wallet.address)
         out.append(("qrdx_validator_last_signed_slot", slot, None))
         out.append(("qrdx_validator_last_vote_epoch", epoch, None))
+    out += oracle_feed(getattr(node, "_price_feed", None))
+    return out
+
+
+def oracle_feed(feed: Any) -> List[Gauge]:
+    """This validator's own price feed (QRDX_ORACLE_FEED=exchanges): each price's age in its
+    cache, and whether each source last answered. A validator whose sources all fail does not
+    vote; the chain then shows only that its oracle price grows old (qrdx_oracle_price_age_
+    seconds), and nothing said why."""
+    if feed is None or not hasattr(feed, "status"):
+        return []
+    status = feed.status()
+    out: List[Gauge] = [
+        ("qrdx_oracle_feed_age_seconds", round(float(age), 1), {"symbol": symbol})
+        for symbol, age in status["prices"].items()
+    ]
+    out += [
+        ("qrdx_oracle_feed_source_up", 1 if src["up"] else 0, {"source": host})
+        for host, src in status["sources"].items()
+    ]
     return out
 
 
@@ -109,6 +129,32 @@ def transport() -> List[Gauge]:
     ]
 
 
+def process() -> List[Gauge]:
+    """This process's resident memory, open file descriptors and threads (Linux /proc): a node
+    killed for memory (OOM) restarts with no word in its own log — its memory climbing
+    between restarts says so."""
+    import os
+
+    out: List[Gauge] = []
+    try:
+        with open("/proc/self/statm") as f:
+            resident_pages = int(f.read().split()[1])
+        out.append(
+            ("qrdx_process_resident_bytes", resident_pages * os.sysconf("SC_PAGE_SIZE"), None)
+        )
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out.append(("qrdx_process_open_fds", len(os.listdir("/proc/self/fd")), None))
+    except OSError:
+        pass
+    try:
+        out.append(("qrdx_process_threads", len(os.listdir("/proc/self/task")), None))
+    except OSError:
+        pass
+    return out
+
+
 async def collect(db: Any, node: Any, mgr: Any) -> List[Gauge]:
     """Every operational gauge; a source that fails is skipped (monitoring never raises)."""
     out: List[Gauge] = []
@@ -117,10 +163,11 @@ async def collect(db: Any, node: Any, mgr: Any) -> List[Gauge]:
             out += await source()
         except Exception:
             pass
-    try:
-        out += transport()
-    except Exception:
-        pass
+    for plain in (transport, process):
+        try:
+            out += plain()
+        except Exception:
+            pass
     for sync_source in (lambda: bridge(mgr), lambda: doomsday(mgr), lambda: oracles(mgr)):
         try:
             out += sync_source() if mgr is not None else []

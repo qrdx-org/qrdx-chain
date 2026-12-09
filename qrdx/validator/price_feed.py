@@ -120,14 +120,39 @@ _PERP_EXCHANGES: List[Callable[[str], tuple]] = [
 class ExchangePriceFeed(PriceFeed):
     """Median of the exchanges that answered, per asset, refreshed every ``interval`` seconds in
     a background thread so block production never waits on the network. Prices older than
-    ``max_age`` are not voted."""
+    ``max_age`` are not voted.
 
-    def __init__(self, interval: float = 5.0, max_age: float = 30.0, timeout: float = 3.0):
+    Each round asks every source at once (a round takes one ``timeout``, not one per source:
+    with sources asked one after another, a few that hang aged every price past ``max_age``
+    and the validator stopped voting). A source that refuses (HTTP 403/418/429/451 — rate
+    limits and regional blocks) or fails is left alone for a while, doubling up to
+    ``MAX_BACKOFF`` seconds (or as long as its Retry-After asks). ``status()`` says what
+    each source last did; the node exports it (qrdx_oracle_feed_*) and warns when a price
+    it wants has gone stale."""
+
+    MAX_BACKOFF = 300.0
+    WARN_EVERY = 300.0
+
+    def __init__(
+        self,
+        interval: float = 5.0,
+        max_age: float = 30.0,
+        timeout: float = 3.0,
+        start: bool = True,
+    ):
+        from concurrent.futures import ThreadPoolExecutor
+
         self.interval, self.max_age, self.timeout = interval, max_age, timeout
         self._cache: Dict[str, tuple] = {}  # symbol → (price, fetched_at)
         self._wanted: set = set()
         self._lock = threading.Lock()
-        threading.Thread(target=self._run, daemon=True, name="oracle-feed").start()
+        # source host → {"ok": last success time, "error": last error, "failures": n,
+        #                "until": no request before this time}
+        self._sources: Dict[str, Dict[str, Any]] = {}
+        self._warned_at = 0.0
+        self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="oracle-fetch")
+        if start:  # (a test runs rounds itself)
+            threading.Thread(target=self._run, daemon=True, name="oracle-feed").start()
 
     def prices(self, bases):
         now, out = time.time(), {}
@@ -139,28 +164,107 @@ class ExchangePriceFeed(PriceFeed):
                     out[b] = hit[0]
         return out
 
-    def _run(self):
+    def status(self) -> Dict[str, Any]:
+        """{"prices": {symbol: age in seconds}, "sources": {host: {up, failures, error}}}."""
+        now = time.time()
+        with self._lock:
+            return {
+                "prices": {s: now - self._cache[s][1] for s in sorted(self._cache)},
+                "sources": {
+                    host: {
+                        "up": src.get("failures", 0) == 0 and "ok" in src,
+                        "failures": src.get("failures", 0),
+                        "error": src.get("error"),
+                    }
+                    for host, src in sorted(self._sources.items())
+                },
+            }
+
+    def _fetch(self, url: str, read) -> Optional[Decimal]:
+        """One source's price, or None; records how the source answered."""
+        from urllib.parse import urlparse
+
         import httpx
 
+        host = urlparse(url).hostname or url
+        with self._lock:
+            src = self._sources.setdefault(host, {})
+            if time.time() < src.get("until", 0.0):
+                return None
+        error: Optional[str] = None
+        retry_after = 0.0
+        price = None
+        try:
+            r = httpx.get(url, timeout=self.timeout)
+            if r.status_code in (403, 418, 429, 451) or r.status_code >= 500:
+                error = f"HTTP {r.status_code}"
+                try:
+                    retry_after = float(r.headers.get("retry-after") or 0)
+                except ValueError:
+                    retry_after = 0.0
+            else:
+                r.raise_for_status()
+                price = _positive(read(r.json()))
+                if price is None:
+                    error = "no price in the answer"
+        except Exception as e:  # noqa: BLE001 — a source's failure is that source's
+            error = f"{type(e).__name__}: {e}"[:200]
+        with self._lock:
+            src = self._sources.setdefault(host, {})
+            if error is None:
+                src.update(ok=time.time(), failures=0, error=None, until=0.0)
+            else:
+                failures = src.get("failures", 0) + 1
+                wait = min(self.MAX_BACKOFF, self.interval * 2 ** min(failures, 10))
+                src.update(
+                    failures=failures,
+                    error=error,
+                    until=time.time() + max(wait, min(retry_after, 3600.0)),
+                )
+                logger.debug("oracle feed: %s: %s", url, error)
+        return price
+
+    def _round(self) -> None:
+        with self._lock:
+            wanted = sorted(self._wanted)
+        asks = []
+        for symbol in wanted:
+            perp = symbol.endswith(PERP_SUFFIX)
+            asset = symbol[: -len(PERP_SUFFIX)] if perp else symbol
+            for endpoint in _PERP_EXCHANGES if perp else _EXCHANGES:
+                url, read = endpoint(asset)
+                asks.append((symbol, self._pool.submit(self._fetch, url, read)))
+        quotes: Dict[str, List[Decimal]] = {}
+        for symbol, fut in asks:
+            try:
+                p = fut.result(timeout=self.timeout * 2)
+            except Exception:  # noqa: BLE001
+                p = None
+            if p is not None:
+                quotes.setdefault(symbol, []).append(p)
+        now = time.time()
+        with self._lock:
+            for symbol, qs in quotes.items():
+                self._cache[symbol] = (statistics.median(qs), now)
+            stale = [
+                s for s in wanted if s not in self._cache or now - self._cache[s][1] > self.max_age
+            ]
+            sources = {h: v.get("error") for h, v in self._sources.items() if v.get("error")}
+        if stale and now - self._warned_at >= self.WARN_EVERY:
+            self._warned_at = now
+            logger.warning(
+                "oracle feed: no fresh price for %s (this validator does not vote them); "
+                "sources failing: %s",
+                ", ".join(stale),
+                "; ".join(f"{h}: {e}" for h, e in sorted(sources.items())) or "none",
+            )
+
+    def _run(self):
         while True:
-            with self._lock:
-                wanted = sorted(self._wanted)
-            for symbol in wanted:
-                quotes = []
-                perp = symbol.endswith(PERP_SUFFIX)
-                asset = symbol[: -len(PERP_SUFFIX)] if perp else symbol
-                for endpoint in _PERP_EXCHANGES if perp else _EXCHANGES:
-                    url, read = endpoint(asset)
-                    try:
-                        r = httpx.get(url, timeout=self.timeout)
-                        p = _positive(read(r.json()))
-                        if p is not None:
-                            quotes.append(p)
-                    except Exception as e:
-                        logger.debug("oracle feed: %s: %s", url, e)
-                if quotes:
-                    with self._lock:
-                        self._cache[symbol] = (statistics.median(quotes), time.time())
+            try:
+                self._round()
+            except Exception as e:  # noqa: BLE001 — the feed thread never dies
+                logger.warning("oracle feed round failed: %s", e)
             time.sleep(self.interval)
 
 
