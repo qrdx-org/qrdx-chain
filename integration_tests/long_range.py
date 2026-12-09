@@ -7,9 +7,9 @@ Keys that once held the stake can build another history from far back, complete 
 finality; a node syncing from genesis cannot tell it from the real one. Here:
 
 * **The honest network A**: four validators from a ceremony genesis.
-* **The attacker B**: four more nodes on the same genesis with the SAME four validator keys
-  (old keys, stolen keys), kept apart from A from the start. B builds its own history from
-  genesis and finalizes it.
+* **The attacker B**: four more nodes on the same genesis, three of them with the keys of A's
+  validators 1–3 (old keys, stolen keys: three quarters of the stake, enough to finalize alone),
+  kept apart from A from the start. B builds its own history from genesis and finalizes it.
 
 Then:
 
@@ -18,6 +18,11 @@ Then:
    block at the checkpoint's height is A's, and so is its chain above it.
 2. D's peer exchange introduces A and B to each other. A must keep every block it had finalized
    (nothing rolls back below finality), and keep building on its own chain.
+3. The keys of validators 1–3 signed blocks on both histories: A must convict exactly those
+   three (a DOUBLE_SIGN proof each, from B's blocks at slots A filled with theirs) and never
+   validator 0, and carry each proof in a few blocks (not every block from then on). The
+   penalty ejects them: validator 0, now the whole active stake, keeps A building and
+   finalizing.
 
 Exit code 0 when both hold. Ports: A on base…base+3, B on base+10…, D on base+20 (and each
 +10,000 for the transport).
@@ -84,6 +89,28 @@ async def _rpc(client, url, method, params=None):
         return None
 
 
+async def _proofs_carried(client, url, start, count):
+    """How many slashing proofs each block from ``start`` carries."""
+    from qrdx.validator.block_verification import _parse_block_content
+
+    for _ in range(6):
+        try:
+            r = await client.get(f"{url}/get_blocks", params={"offset": start, "limit": count},
+                                 timeout=10.0)
+            if r.status_code == 429:
+                await asyncio.sleep(1)
+                continue
+            out = []
+            for info in (r.json() or {}).get("result") or []:
+                block = info.get("block") or {}
+                content = _parse_block_content(block.get("content") or block.get("block_content"))
+                out.append(len(content.get("slashing_evidence") or ()))
+            return out
+        except Exception:
+            await asyncio.sleep(0.5)
+    return []
+
+
 async def _finalized(client, nodes):
     return [int((await _metrics(client, n.url)).get("qrdx_finalized_epoch", -1)) for n in nodes]
 
@@ -105,10 +132,12 @@ async def main(args) -> int:
         if not ok:
             failures.append(what)
 
-    _wallets, genesis, ghash, gtime = ceremony(work, args.genesis_delay, NETWORK, CHAIN_ID)
+    wallets, genesis, ghash, gtime = ceremony(work, args.genesis_delay, NETWORK, CHAIN_ID)
     logger.info("genesis %s… of %s at %d", ghash[:16], NETWORK, gtime)
     honest = [Node(i, work, p, a_ports, genesis, home=work / f"a{i}") for i, p in enumerate(a_ports)]
-    attacker = [Node(i, work, p, b_ports, genesis, home=work / f"b{i}") for i, p in enumerate(b_ports)]
+    attacker = [Node(i, work, p, b_ports, genesis, home=work / f"b{i}", keystore=i > 0)
+                for i, p in enumerate(b_ports)]
+    stolen = {w.address for w in wallets[1:]}
     nodes = honest + attacker
     for n in nodes:
         n.start()
@@ -127,11 +156,15 @@ async def main(args) -> int:
                   f"both histories finalized apart (A {fa}, B {fb})")
             cp = await _rpc(client, honest[0].url, "qrdx_weakSubjectivityCheckpoint")
             fin_h = int(((cp or {}).get("finalized") or {}).get("height") or 0)
-            a_hash = await _hash_at(client, honest[0].url, fin_h)
-            b_hash = await _hash_at(client, attacker[0].url, fin_h)
-            check(fin_h > 0 and a_hash and b_hash and a_hash != b_hash,
-                  f"two histories: block {fin_h} is {str(a_hash)[:12]}… on A, "
+            b_cp = await _rpc(client, attacker[1].url, "qrdx_weakSubjectivityCheckpoint")
+            # (B, missing validator 0's slots, is the shorter chain)
+            both = min(fin_h, int(((b_cp or {}).get("finalized") or {}).get("height") or 0))
+            a_hash = await _hash_at(client, honest[0].url, both)
+            b_hash = await _hash_at(client, attacker[1].url, both)
+            check(both > 0 and a_hash and b_hash and a_hash != b_hash,
+                  f"two histories: finalized block {both} is {str(a_hash)[:12]}… on A, "
                   f"{str(b_hash)[:12]}… on B")
+            a_fin_hash = await _hash_at(client, honest[0].url, fin_h)
             a_final = {}
             for h in range(1, fin_h + 1, max(1, fin_h // 10)):
                 a_final[h] = await _hash_at(client, honest[0].url, h)
@@ -154,9 +187,9 @@ async def main(args) -> int:
                     break
                 await asyncio.sleep(3)
             d_hash = await _hash_at(client, newcomer.url, fin_h)
-            check(synced and d_hash == a_hash,
+            check(synced and d_hash == a_fin_hash,
                   f"the new node with A's checkpoint follows A (block {fin_h}: "
-                  f"{str(d_hash)[:12]}…, A's {str(a_hash)[:12]}…)")
+                  f"{str(d_hash)[:12]}…, A's {str(a_fin_hash)[:12]}…)")
             dm = await _metrics(client, newcomer.url)
             top = int(dm.get("qrdx_chain_height", -1)) - 4
             if top > fin_h:
@@ -177,10 +210,33 @@ async def main(args) -> int:
             check(kept, f"A kept every block it had finalized (sampled to {fin_h}) after meeting B")
             fa2 = await _finalized(client, honest)
             check(min(fa2) > min(fa), f"A kept finalizing its own chain ({fa} → {fa2})")
-            slashed = [(await _metrics(client, n.url)).get("qrdx_slashing_events", 0)
-                       for n in honest]
-            logger.info("  (A recorded %s slashing event(s): the keys signed on both histories)",
-                        slashed)
+            h0 = [int((await _metrics(client, n.url)).get("qrdx_chain_height", -1)) for n in honest]
+            await asyncio.sleep(10)
+            h1 = [int((await _metrics(client, n.url)).get("qrdx_chain_height", -1)) for n in honest]
+            check(min(h1) > max(h0) - 4 and max(h1) > max(h0),
+                  f"A kept building its own chain (heights {h0} → {h1})")
+            convicted = []
+            for n in honest:
+                try:
+                    r = await client.get(f"{n.url}/get_slashing_events", timeout=5.0)
+                    events = r.json().get("result") or []
+                except Exception:
+                    events = []
+                convicted.append({e["validator_address"] for e in events
+                                  if e.get("condition") == "double_sign"})
+            logger.info("  A convicted: %s", [sorted(a[:12] for a in c) for c in convicted])
+            check(all(c == stolen for c in convicted),
+                  "every A node convicted exactly the three keys that signed both histories "
+                  "(never validator 0)")
+            carried, carriers, tip = 0, 0, max(h1)
+            for start in range(fin_h, tip + 1, 128):
+                carried_here = await _proofs_carried(client, honest[0].url, start, 128)
+                carried += sum(carried_here)
+                carriers += sum(1 for c in carried_here if c)
+                await asyncio.sleep(0.3)
+            check(3 <= carried <= 12,
+                  f"A's chain carried {carried} proof(s) in {carriers} block(s) from {fin_h} to "
+                  f"{tip} (one each, a few at most in a race; not every block)")
             check(all(n.proc.poll() is None for n in honest + [newcomer]),
                   "every honest node and the new node are up")
     finally:

@@ -351,6 +351,40 @@ def _parse_transfer_block(block_info: dict) -> Optional[Tuple[int, str, int, lis
         return None
 
 
+# When each peer on another history was last checked for keys that signed both (_witness_branch).
+_WITNESS_EVERY = 60.0
+_witnessed_peers: Dict[str, float] = {}
+
+
+async def _witness_branch(iface: NodeInterface, peer_id: str, top: int) -> None:
+    """A peer whose history leaves ours below finality: its newest blocks, checked for keys that
+    signed this chain's blocks at the same slots — validators signing two histories
+    (slashing_block ``witness_refused_block``). At most once a minute a peer."""
+    import time
+
+    now = time.monotonic()
+    if now - _witnessed_peers.get(peer_id, -_WITNESS_EVERY) < _WITNESS_EVERY:
+        return
+    if len(_witnessed_peers) > 1024:
+        _witnessed_peers.clear()
+    _witnessed_peers[peer_id] = now
+    try:
+        resp = await iface.get_blocks(max(0, int(top) - 7), 8)
+        blocks = resp.get("result") if resp and resp.get("ok") else None
+        if not blocks:
+            return
+        from ..validator.slashing_block import witness_refused_block
+
+        async with _node.block_processing_lock:
+            for info in blocks[:8]:
+                b = info.get("block") if isinstance(info, dict) else None
+                content = (b or {}).get("content") or (b or {}).get("block_content")
+                if content:
+                    await witness_refused_block(_node.db, content)
+    except Exception as e:  # noqa: BLE001 — detection never decides fork choice
+        logger.debug("double-sign witness of %s skipped: %s", peer_id[:16], e)
+
+
 async def resolve_fork_with_peer(peer_id: str, reason: str = "") -> bool:
     """Fork choice against one peer, applied at once (qrdx/validator/ffg.py ``prefer``: the
     newest justified checkpoint, then height, then the lower tip hash).
@@ -405,6 +439,7 @@ async def resolve_fork_with_peer(peer_id: str, reason: str = "") -> bool:
                 peer_id[:16],
                 lo,
             )
+            await _witness_branch(iface, peer_id, remote_height)
             return False
         if ancestor == local_height and remote_height > local_height:
             # Not a fork: the peer is simply ahead on our chain.

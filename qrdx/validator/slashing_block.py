@@ -22,12 +22,37 @@ can never be smuggled in as a slash.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import json
+import weakref
+from typing import Any, Dict, List, MutableSet, Optional, Tuple
 
-from .block_verification import reconstruct_signing_root, verify_pos_block_proposer
+from ..logger import get_logger
+from .block_verification import (
+    _SIGNING_FIELDS,
+    reconstruct_signing_root,
+    verify_pos_block_proposer,
+)
+
+logger = get_logger(__name__)
 
 # Block-body key carrying the slashing-evidence section (parallels BLOCK_ATTESTATIONS_KEY).
 BLOCK_SLASHING_KEY = "slashing_evidence"
+
+
+# What a DOUBLE_SIGN proof keeps of each block: the fields the proposer signs, its signature,
+# its hash and key. A block's votes and other proofs are no part of the offence (each vote alone
+# is ~5 KB), and a proof rides every block until its penalty applies.
+_PROOF_HEADER_FIELDS = _SIGNING_FIELDS + (
+    "proposer_signature",
+    "proposer_public_key",
+    "hash",
+    "block_hash",
+)
+
+
+def signed_header(block: Dict[str, Any]) -> Dict[str, Any]:
+    """The signed header of a parsed block: what a DOUBLE_SIGN proof carries of it."""
+    return {k: block[k] for k in _PROOF_HEADER_FIELDS if k in block}
 
 
 def make_double_sign_evidence(
@@ -41,6 +66,7 @@ def make_double_sign_evidence(
     Blocks no longer carry the proposer's key, so ``public_key_hex`` is attached to both headers
     for importers to verify with no external state (a wrong key fails: it must derive to the
     proposer's address)."""
+    header_a, header_b = signed_header(header_a), signed_header(header_b)
     if public_key_hex:
         header_a = {
             **header_a,
@@ -317,3 +343,83 @@ async def record_block_slashing_evidence(db, block: Dict[str, Any]) -> int:
         except Exception:
             continue
     return recorded
+
+
+# ── a refused block from another history ────────────────────────────────────────────────
+
+# Validators this node holds a DOUBLE_SIGN proof against, per database: one proof convicts, and
+# a proof rides every block until its penalty applies, so no more are recorded for them.
+_convicted: "weakref.WeakKeyDictionary[Any, MutableSet[str]]" = weakref.WeakKeyDictionary()
+
+
+def _convicted_set(db: Any) -> MutableSet[str]:
+    try:
+        return _convicted.setdefault(db, set())
+    except TypeError:  # (a database that takes no weak reference: remembered for this call)
+        return set()
+
+
+async def witness_refused_block(db: Any, block_content: Any) -> bool:
+    """A block this node refused — from another branch or another history altogether — whose
+    proposer signed a different block for the same slot on this node's chain: a DOUBLE_SIGN.
+    Records the proof (``record_slashing_event``) for the blocks this node proposes to carry.
+
+    Detection used to compare an incoming block only with the block at the same height, and only
+    at the tip, so keys that signed a second history (a long-range branch built by validators
+    still bonded) were never convicted: every block of that history was refused before anything
+    compared it. Here the comparison is by slot, at any depth. The proof convicts only on two
+    valid signatures by one key over two signing roots (``verify_double_sign_evidence``), so a
+    block's sender can make this node record nothing it could not have proven itself.
+
+    The caller holds the block-processing lock (recording commits). True if newly recorded."""
+    from .. import chain_index
+    from .block_verification import _parse_block_content
+    from .ffg import validator_key
+
+    try:
+        theirs = _parse_block_content(block_content)
+        proposer = str(theirs.get("proposer_address") or "")
+        slot = int(theirs["slot"])
+    except Exception:  # noqa: BLE001 — not a block: nothing to witness
+        return False
+    convicted = _convicted_set(db)
+    if not proposer or proposer.lower() in convicted or slot < 0:
+        return False
+    height = await chain_index.highest_height_before_slot(db, slot + 1)
+    if height < 0 or await chain_index.slot_at(db, height) != slot:
+        return False  # this chain has no block at that slot
+    stored = await db.get_block_by_id(height)
+    if not stored:
+        return False
+    try:
+        ours = _parse_block_content(stored.get("content") or stored.get("block_content"))
+    except Exception:  # noqa: BLE001
+        return False
+    if str(ours.get("proposer_address") or "") != proposer:
+        return False
+    if (theirs.get("hash") or theirs.get("block_hash")) == (
+        ours.get("hash") or ours.get("block_hash")
+    ):
+        return False  # the same block
+    if await db.get_slashing_events(proposer):
+        convicted.add(proposer.lower())
+        return False
+    key = await validator_key(db, proposer, height)
+    evidence = make_double_sign_evidence(theirs, ours, key.hex() if key else None)
+    offence = verified_offence(evidence)
+    if offence is None:
+        return False
+    offender, condition, slot, epoch = offence
+    new = bool(
+        await db.record_slashing_event(offender, condition, slot, epoch, json.dumps(evidence))
+    )
+    convicted.add(proposer.lower())
+    logger.warning(
+        "[slashing] %s signed two blocks for slot %d: ours at height %d and one from another "
+        "branch — proof %s",
+        offender[:20],
+        slot,
+        height,
+        "recorded" if new else "already held",
+    )
+    return new

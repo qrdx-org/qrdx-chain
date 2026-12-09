@@ -441,6 +441,21 @@ class P2PModule(RPCModule):
         )
         return new
 
+    async def _witness_refused(self, block_no: Any, block_data: Dict, block_content: Any) -> None:
+        """A refused block that is not this chain's block at its height: a double sign if its
+        proposer signed this chain's block for the same slot (slashing_block
+        ``witness_refused_block``). Called under the block-processing lock."""
+        try:
+            height = int(block_no)
+            ours = (await self._db.get_block_hashes(height, height)).get(height)
+            if ours and ours == block_data.get("block_hash"):
+                return  # our own block, again
+            from ...validator.slashing_block import witness_refused_block
+
+            await witness_refused_block(self._db, block_content)
+        except Exception as e:  # noqa: BLE001 — detection never decides a block's fate
+            logger.debug("double-sign witness skipped at h=%s: %s", block_no, e)
+
     @rpc_method
     @peer_only
     async def submitBlock(self, block_data: Dict) -> Dict:
@@ -530,8 +545,10 @@ class P2PModule(RPCModule):
                             return {"ok": False, "error": "Too old block"}
                     else:
                         self._signal_fork(block_no, block_data, "a competing block at our tip")
+                        await self._witness_refused(block_no, block_data, block_content)
                         return {"ok": False, "error": "Too old block"}
                 else:
+                    await self._witness_refused(block_no, block_data, block_content)
                     return {"ok": False, "error": "Too old block"}
 
             if next_block_id < block_no:
@@ -604,6 +621,7 @@ class P2PModule(RPCModule):
                         ok_par, par_err = True, f"parent-continuity check error: {e}"
                     if not ok_par:
                         self._signal_fork(block_no, block_data, "a block on another branch")
+                        await self._witness_refused(block_no, block_data, block_content)
                         return {"ok": False, "error": f"Parent discontinuity: {par_err}"}
                     phases.mark("parent")
 

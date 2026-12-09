@@ -612,7 +612,6 @@ class ValidatorManager:
         # Votes to include: checked against this chain (qrdx/validator/ffg.py) — valid for it and
         # not already carried by it, so a vote that rode an orphaned block is included again.
         # At most what a block may carry (qrdx/block_limits.py), whatever this node's config says.
-        from ..block_limits import MAX_SLASHING_EVIDENCE_PER_BLOCK
         from ..constants import MAX_ATTESTATIONS_PER_BLOCK
 
         max_votes = min(
@@ -636,14 +635,14 @@ class ValidatorManager:
             )
 
         # DOUBLE_SIGN evidence to include: pending proofs ride the block so every node records
-        # identical slashing_events (the determinism the finalized-epoch slash needs).
+        # identical slashing_events (the determinism the finalized-epoch slash needs) — each
+        # until this chain carries a proof against its offender. Nothing marks a proof
+        # processed, so every block used to carry every proof ever recorded (the oldest 16,
+        # starving any later one).
         slashing_evidence = []
         try:
             if self.database is not None:
-                pending = await self.database.get_pending_slashing_evidence()
-                if parent_carries:
-                    pending = [e for e in pending if e not in parent_carries[1]]
-                slashing_evidence = pending[:MAX_SLASHING_EVIDENCE_PER_BLOCK]  # the rest: later
+                slashing_evidence = await self._evidence_to_carry(parent_carries)
         except Exception as e:
             logger.debug("slashing-evidence inclusion skipped: %s", e)
 
@@ -1142,6 +1141,30 @@ class ValidatorManager:
                 return False, f"Invalid attestation from {attestation.validator_address}"
 
         return True, ""
+
+    async def _evidence_to_carry(self, parent_carries: Optional[Tuple[Any, Any]]) -> List[Any]:
+        """The slashing proofs a new block carries: those against offenders this chain (below
+        the new block, and its parent when not stored yet) carries no proof against, at most
+        MAX_SLASHING_EVIDENCE_PER_BLOCK. A proof on an orphaned block is carried again."""
+        from .. import chain_index
+        from ..block_limits import MAX_SLASHING_EVIDENCE_PER_BLOCK
+        from .slashing_block import verified_offender
+
+        carried = list(parent_carries[1]) if parent_carries else []
+        convicted = {str(o).lower() for o in map(verified_offender, carried) if o}
+        below = int(await self.database.get_next_block_id())
+        out: List[Any] = []
+        for proof in await self.database.get_pending_slashing_evidence(limit=1 << 20):
+            if len(out) >= MAX_SLASHING_EVIDENCE_PER_BLOCK:
+                break  # the rest: later
+            offender = verified_offender(proof)
+            if not offender or proof in carried or offender.lower() in convicted:
+                continue
+            if await chain_index.slashed_before(self.database, offender, below):
+                continue
+            convicted.add(offender.lower())
+            out.append(proof)
+        return out
 
     def _get_validator_public_key(self, address: str) -> Optional[bytes]:
         """Get validator's public key by address."""

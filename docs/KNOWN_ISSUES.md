@@ -105,6 +105,28 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — Keys that signed a second history went unpunished; proofs rode every block forever (2026-12-09)
+
+**Severity: high (slashing coverage; unbounded chain growth after any slashing).**
+
+* **Detection.** A block was compared only with this chain's block at the same height, at the
+  tip. Validators still bonded that built a second history (`integration_tests/long_range.py`)
+  were never convicted: every block of that history was refused before anything compared it.
+  Now every refused block (too old, a competing tip, another branch), and the newest blocks of a
+  peer whose history leaves this chain below finality, are compared with this chain's block at
+  the same slot (`slashing_block.witness_refused_block`). Two valid signatures by one key over
+  two blocks convict, as before; one proof is recorded per offender.
+* **Carrying.** Nothing ever marked a proof processed, and a block skipped only the proofs a
+  not-yet-stored parent carried: every block carried every proof ever recorded — the oldest 16,
+  so the 17th offender's proof never rode at all — and each proof held both blocks whole, their
+  votes included. Now a proposer carries a proof only while its chain carries none against the
+  offender (again if that block is orphaned), and a proof holds only the two signed headers.
+
+Live (`integration_tests/long_range.py`, the attacker holding 3 of the 4 genesis keys): every
+honest node convicted exactly those three, never the fourth; one block carried the three proofs
+and none after it; the three were ejected within 5 s, and the fourth validator — now the whole
+active stake — kept the chain building and finalizing. Tests: `tests/test_double_sign_witness.py`.
+
 ## FIXED — Anyone could slash any validator from one of its public blocks or votes (2026-12-09)
 
 **Severity: critical (consensus safety: stake and the validator set).** A slashing proof rides
@@ -156,9 +178,8 @@ then held that history and its finality: it could never leave it. While below a 
 node now syncs only from peers whose block at the checkpoint's height is the checkpoint (pull
 sync tries its peers in turn instead of one at random) and refuses blocks pushed by any other.
 Rerun live: the new node follows the honest chain within 20 s; the honest network kept every
-finalized block. Not done: the honest network records no double-sign evidence from the other
-history (it refuses those blocks first); for the keys of validators that have left — the
-long-range case — nothing is left to slash.
+finalized block. The keys that signed both histories are now convicted (the entry above); for
+the keys of validators that have left — the long-range case proper — nothing is left to slash.
 
 ## FIXED — Every node held ~1.4 GB of transactions for its peers (2026-12-09)
 
