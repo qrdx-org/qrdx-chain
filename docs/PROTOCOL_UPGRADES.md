@@ -337,6 +337,27 @@ on mainnet. `create_mainnet_genesis` requires a non-dev spec on 762 / `qrdx-main
 7. **Emergency (chain halted):** coordinate a halt height out of band, then restart everyone on
    the fixed release. The fork-id check keeps stragglers from rejoining on the old rules.
 
+**On a docker tunnel node** (docker/docker-compose.tunnel.yml; the public testnet), with
+`C="docker compose -f docker/docker-compose.tunnel.yml"` and the stack's usual environment:
+
+```bash
+$C build                                           # the release that knows the new rules
+$C run --rm --no-deps node python -m qrdx.cli.fork schedule /app/data/genesis_config.json \
+    --name books-gov3d --height auto --node https://<your hostname> \
+    --feature perp_market_liquidity --param GOV_VOTING_PERIOD_BLOCKS=1036800
+$C up -d                                           # restarts the node on the new spec
+W=/app/data/validator/validator.json; N="--node http://127.0.0.1:3007"
+$C exec node python -m qrdx.cli.wallet gov propose-fork $W books-gov3d $N
+$C exec node python -m qrdx.cli.wallet gov vote $W <proposal id> yes $N   # every validator
+# after the timelock (GOV_TIMELOCK_BLOCKS: 2 days at 250 ms), before the fork's approve_by:
+$C exec node python -m qrdx.cli.wallet gov execute $W <proposal id> $N
+$C run --rm --no-deps node python -m qrdx.cli.fork show /app/data/genesis_config.json \
+    --node http://node:3007                        # scheduled (approved) → active
+```
+
+Every other node of the network gets the same genesis file (the fork appended) before its
+height. A node that has not scheduled it is disconnected from the fork on (§5).
+
 ## 8a. Release integrity: how operators know a release is genuine
 
 The network verifies *behaviour*: blocks under each node's rules, and fork activation through
