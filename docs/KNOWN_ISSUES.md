@@ -105,6 +105,23 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — A DNS seed record counted as signed by whatever key it carried (2026-12-09)
+
+**Severity: medium (peer discovery; an eclipse aid).** Every node asked three DNS seed domains
+(seeds.qrdx.org, seeds2.qrdx.org, dnsseed.qrdxvalidators.org) that nobody ran, on every network,
+and no operator key was ever pinned for them. With no pinned key, a record's signature was checked
+against the key the record itself carried, so whoever registered one of those domains (or
+answered DNS for it) could list nodes of their choosing to every node as "signed". Nor could a
+real signed record have been read: at ~10 KB it reaches a resolver as many 255-byte strings,
+and the node kept the quotes between them, so the signature never parsed.
+
+Now each network lists its DNS seeds with the PQ address of each operator's key
+(`chain_spec.NETWORK_DNS_SEEDS`, or `QRDX_DNS_SEEDS=domain=0xPQ…`); none are listed, so no
+node asks DNS until an operator runs one. A record counts only when the pinned key signed it,
+for this network (the network is in what is signed), and a split record is joined.
+`python -m qrdx.cli.dns_seed` signs a record and checks a domain as a node would (docs/NETWORK.md,
+"Finding peers"). Tests: `tests/test_dht_discovery.py::TestDNSSeedRecords`.
+
 ## FIXED — A new node shown an attacker's history first could never reach its checkpoint (2026-12-09)
 
 **Severity: high (a new node's liveness against a long-range branch).** Found by
@@ -143,8 +160,8 @@ the process's default mode and narrowed to 0600 afterwards. The directory is cre
 and the key file 0600 from the start. The default bootstrap nodes (node.qrdx.org, node2, node3)
 do not exist: a node started without `QRDX_BOOTSTRAP_NODES` now dials its network's own seeds
 (`chain_spec.NETWORK_SEEDS`; the testnet's is https://test.qrdx.org, mainnet's come with its
-launch, a dev network has none). The DNS seed domains in `qrdx/p2p/config.py` do not exist
-either; mainnet's are a launch decision. Startup now logs how long each step took
+launch, a dev network has none). The DNS seed domains did not exist either (next entry).
+Startup now logs how long each step took
 (`[startup] ready in …`), and the DHT bootstrap — which pinged every seed with a 5 s timeout —
 no longer holds the HTTP server until it is done.
 

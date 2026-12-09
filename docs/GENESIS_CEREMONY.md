@@ -90,5 +90,6 @@ check, docs/VALIDATOR_KEYS.md).
 ## After launch
 
 The release that follows the ceremony pins the network (`PINNED_NETWORKS`) and lists its seed
-nodes (`NETWORK_SEEDS`). Later changes to the rules go in as forks appended to this same file
+nodes (`NETWORK_SEEDS`) and any DNS seeds, each with its operator's key (`NETWORK_DNS_SEEDS`,
+docs/NETWORK.md). Later changes to the rules go in as forks appended to this same file
 (docs/PROTOCOL_UPGRADES.md §8): genesis does not commit to the fork schedule.

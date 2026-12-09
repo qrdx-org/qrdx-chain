@@ -19,14 +19,9 @@ class DiscoveryConfig:
     # Enable DNS-based seed discovery
     dns_enabled: bool = True
 
-    # DNS seed domains (queried for signed TXT records)
-    dns_seeds: List[str] = field(
-        default_factory=lambda: [
-            "seeds.qrdx.org",
-            "seeds2.qrdx.org",
-            "dnsseed.qrdxvalidators.org",
-        ]
-    )
+    # DNS seed domains (queried for signed TXT records). Empty: the network's own, each with
+    # its operator's key (dns_seeds.network_operators: QRDX_DNS_SEEDS or chain_spec).
+    dns_seeds: List[str] = field(default_factory=list)
 
     # Require Dilithium signatures on DNS seed records
     dns_require_signatures: bool = True

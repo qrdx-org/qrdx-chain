@@ -22,6 +22,7 @@ from qrdx.constants import (
     DENARO_NODE_PORT,
     DENARO_SELF_URL,
     MAX_PEERS,
+    NETWORK_NAME,
 )
 from qrdx.endpoint import DEFAULT_NODE_PORT, endpoint_of, url_of
 from qrdx.logger import get_logger
@@ -29,7 +30,7 @@ from qrdx.node import main as _node, peers as _peers, sync as _sync
 from qrdx.node.identity import get_public_key_bytes
 from qrdx.node.nodes_manager import NodeInterface, NodesManager
 from qrdx.p2p.discovery import KademliaDiscovery
-from qrdx.p2p.dns_seeds import DNSSeedDiscovery
+from qrdx.p2p.dns_seeds import DNSSeedDiscovery, network_operators
 from qrdx.p2p.node import (
     Address as P2PAddress,
     Node as P2PNode,
@@ -179,13 +180,17 @@ async def _init_dht() -> None:
             http_client=_node.http_client,
         )
 
-        # Initialize DNS seed discovery
-        if _node.dht_config.dns_enabled:
+        # Initialize DNS seed discovery: the network's seeds, each with its operator's key.
+        operators = network_operators(NETWORK_NAME)
+        domains = list(_node.dht_config.dns_seeds) or [op.domain for op in operators]
+        if _node.dht_config.dns_enabled and domains:
             _node.dht_dns_seeds = DNSSeedDiscovery(
-                seed_domains=_node.dht_config.dns_seeds,
+                seed_domains=domains,
+                trusted_operators=operators,
                 require_signatures=_node.dht_config.dns_require_signatures,
+                network=NETWORK_NAME,
             )
-            logger.info(f"DNS seed discovery enabled: {_node.dht_config.dns_seeds}")
+            logger.info(f"DNS seed discovery enabled: {domains}")
 
         # Collect bootstrap seeds: DNS seeds → hardcoded bootstrap nodes
         seed_nodes: List[Tuple[str, int]] = []

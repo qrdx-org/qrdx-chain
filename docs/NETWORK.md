@@ -164,6 +164,40 @@ A node finds a peer's transport at the host of the peer's HTTP URL, on the peer'
 plus the offset. Open that port between nodes. When the native module is missing, or the
 transport cannot listen, the node logs it and uses HTTP.
 
+## Finding peers: seeds and DNS seeds
+
+A node started without `QRDX_BOOTSTRAP_NODES` dials its network's seed nodes
+(`chain_spec.NETWORK_SEEDS`; the testnet's is https://test.qrdx.org, a dev network has none),
+then learns the rest from its peers and the DHT.
+
+A network may also list DNS seeds (`chain_spec.NETWORK_DNS_SEEDS`): domains whose TXT record
+names nodes, each pinned to the PQ address of the key its operator signs the record with. A
+record counts only when that key signed it for this network: the key a record carries proves
+nothing by itself, since anyone who controls a domain, or answers for it, can sign with a key of
+their own. No network lists any yet.
+
+| setting | default | |
+|---|---|---|
+| `QRDX_BOOTSTRAP_NODES` | the network's seeds | comma-separated URLs |
+| `QRDX_DNS_SEEDS` | the network's DNS seeds | comma-separated `domain=0xPQ…` pairs (a domain named without its operator's address is not asked); `none` for none |
+
+Running a DNS seed:
+
+```
+# a key for the seed (an encrypted PQ keystore)
+python scripts/validator/keystore.py new --out seed-key.json
+# a record listing nodes, signed for one network (QRDX_DNS_SEED_PASSWORD, or a prompt)
+python -m qrdx.cli.dns_seed sign seed-key.json --network qrdx-mainnet --domain seeds.example.org \
+    https://node1.example.org https://node2.example.org > record.txt
+# publish record.txt as the domain's TXT value, then check it as a node will
+python -m qrdx.cli.dns_seed check seeds.example.org --network qrdx-mainnet --operator 0xPQ…
+```
+
+The record is about 10 KB, almost all of it the ML-DSA-65 signature and key, so it is one TXT
+value made of many 255-byte strings (`sign` prints it that way). Check that the DNS host accepts
+a TXT value that long, and that `check` reads it back, before listing the domain. Re-sign when
+the node list changes; nothing in a record expires.
+
 ## What still travels over HTTP
 
 Sync (a node catching up fetches blocks in batches), fork choice's branch fetches, peer

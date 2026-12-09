@@ -569,6 +569,14 @@ NETWORK_SEEDS: Dict[str, Tuple[str, ...]] = {
     "qrdx-mainnet": (),
 }
 
+# Each network's DNS seeds: (domain, the PQ address of the key that signs its records). A record
+# counts only when that key signed it for this network (qrdx/p2p/dns_seeds.py,
+# `python -m qrdx.cli.dns_seed`). None run yet; mainnet's are listed with its launch.
+NETWORK_DNS_SEEDS: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "qrdx-testnet": (),
+    "qrdx-mainnet": (),
+}
+
 BRIDGE_MIN_REAL_WINDOW = 24 * 3600  # BRIDGE_DEPOSIT_WINDOW's floor outside dev networks
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")

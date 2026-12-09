@@ -10,11 +10,16 @@ Provides decentralized peer discovery via DNS TXT records:
 - Fallback chain: DHT → DNS seeds → hardcoded bootstrap
 
 DNS TXT Record Format:
-    v=qrdx1 nodes=<@-schema>,<@-schema>,... sig=<hex_signature> pubkey=<hex_pubkey>
+    v=qrdx1 nodes=<node>,<node>,... sig=<hex_signature> pubkey=<hex_pubkey>
 
-The signature covers: "v=qrdx1 nodes=<nodes_csv>" using the seed
-operator's Dilithium key, ensuring records cannot be forged even
-if DNS is compromised.
+A node is an @-schema address or an http(s):// URL. The signature covers
+"v=qrdx1 network=<network> nodes=<nodes_csv>", so a record signed for one network
+is refused on another. A record counts only when its key is the one pinned for its
+domain (chain_spec.NETWORK_DNS_SEEDS, or QRDX_DNS_SEEDS): the key it carries proves
+nothing by itself, since anyone who controls the domain can sign with a key of their
+own. The record is ~10 KB (an ML-DSA-65 signature and key), so it is published as a
+TXT record of many 255-byte strings, which resolvers join: ``sign_record`` and
+``zone_strings`` make one (``python -m qrdx.cli.dns_seed``).
 
 Reference: Bitcoin's DNS seed mechanism (BIP-0023 style), upgraded
 with post-quantum signatures.
@@ -24,7 +29,7 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ..logger import get_logger
 
@@ -38,12 +43,9 @@ logger = get_logger(__name__)
 # DNS TXT record version tag
 DNS_SEED_VERSION = "qrdx1"
 
-# Default DNS seed domains (operated by independent organizations)
-DEFAULT_DNS_SEEDS = [
-    "seeds.qrdx.org",
-    "seeds2.qrdx.org",
-    "dnsseed.qrdxvalidators.org",
-]
+# No default domains: each network's seeds, with the key that signs each, are listed in
+# chain_spec.NETWORK_DNS_SEEDS (these once named domains nobody ran or even owned).
+DEFAULT_DNS_SEEDS: List[str] = []
 
 # Cache TTL for DNS seed results (seconds)
 DNS_CACHE_TTL = 3600  # 1 hour
@@ -78,13 +80,82 @@ class SeedOperator:
     """
 
     domain: str
-    public_key_hex: str  # Dilithium public key hex for signature verification
-    organization: str  # Human-readable org name
+    public_key_hex: str = ""  # the operator's ML-DSA public key (hex), or
+    organization: str = ""  # Human-readable org name
     is_active: bool = True
+    address: str = ""  # the PQ address (0xPQ…) its key derives to
 
     @property
     def public_key_bytes(self) -> bytes:
         return bytes.fromhex(self.public_key_hex)
+
+
+def record_message(nodes_csv: str, network: str, version: str = DNS_SEED_VERSION) -> bytes:
+    """What a seed record's signature covers."""
+    return f"v={version} network={network} nodes={nodes_csv}".encode()
+
+
+def sign_record(wallet: Any, nodes: List[str], network: str) -> str:
+    """A signed TXT record listing ``nodes`` for ``network``. ``wallet``: a PQ wallet
+    (``public_key_hex``, ``sign``)."""
+    cleaned = [str(n).strip() for n in nodes if str(n).strip()]
+    if not cleaned or len(cleaned) > MAX_NODES_PER_SEED:
+        raise ValueError(f"a record lists 1 to {MAX_NODES_PER_SEED} nodes")
+    for n in cleaned:
+        if "," in n or any(c.isspace() for c in n):
+            raise ValueError(f"a node may not contain commas or spaces: {n!r}")
+    nodes_csv = ",".join(cleaned)
+    sig = wallet.sign(record_message(nodes_csv, network)).hex()
+    return f"v={DNS_SEED_VERSION} nodes={nodes_csv} sig={sig} pubkey={wallet.public_key_hex}"
+
+
+def zone_strings(record: str, size: int = 255) -> str:
+    """``record`` as a TXT record's character strings (each at most 255 bytes), for a zone
+    file or a DNS host's TXT value."""
+    return " ".join(f'"{record[i:i + size]}"' for i in range(0, len(record), size))
+
+
+_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def txt_value(line: str) -> str:
+    """A resolver's TXT answer line (``"part one" "part two"``) as the record it carries: a
+    record over 255 bytes arrives as several strings, which are one value."""
+    parts = _QUOTED_RE.findall(line)
+    return "".join(parts) if parts else line.strip().strip('"')
+
+
+DNS_SEEDS_ENV = "QRDX_DNS_SEEDS"
+
+
+def network_operators(network: str, env: Optional[str] = None) -> List[SeedOperator]:
+    """The DNS seeds a node on ``network`` asks, each with its pinned key: ``QRDX_DNS_SEEDS``
+    (comma-separated ``domain=0xPQ…`` pairs; ``none`` for none) when set, else the network's
+    (``chain_spec.NETWORK_DNS_SEEDS``). A domain named without a key is refused: its records
+    could not be checked."""
+    import os
+
+    from .. import chain_spec
+
+    raw = (os.environ.get(DNS_SEEDS_ENV, "") if env is None else env).strip()
+    if raw.lower() == "none":
+        return []
+    if raw:
+        pairs = []
+        for item in raw.split(","):
+            domain, _, address = item.strip().partition("=")
+            if not domain.strip():
+                continue
+            if not address.strip().lower().startswith("0xpq"):
+                logger.warning(
+                    f"{DNS_SEEDS_ENV}: {domain.strip()!r} names no operator address "
+                    f"(domain=0xPQ…); it is not asked"
+                )
+                continue
+            pairs.append((domain.strip().lower(), address.strip()))
+    else:
+        pairs = list(chain_spec.NETWORK_DNS_SEEDS.get(network, ()))
+    return [SeedOperator(domain=d, address=a, organization=d) for d, a in pairs]
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +201,7 @@ class DNSSeedDiscovery:
         trusted_operators: Optional[List[SeedOperator]] = None,
         *,
         require_signatures: bool = True,
+        network: str = "",
     ):
         """
         Initialize DNS seed discovery.
@@ -137,7 +209,9 @@ class DNSSeedDiscovery:
         Args:
             seed_domains: List of DNS seed domains to query.
             trusted_operators: List of trusted seed operators with public keys.
-            require_signatures: If True, reject unsigned/invalid TXT records.
+            require_signatures: If True, reject TXT records not signed by the domain's
+                pinned operator.
+            network: the network a record must be signed for.
         """
         self._domains = seed_domains or list(DEFAULT_DNS_SEEDS)
         self._operators: Dict[str, SeedOperator] = {}
@@ -145,6 +219,7 @@ class DNSSeedDiscovery:
             for op in trusted_operators:
                 self._operators[op.domain] = op
         self._require_signatures = require_signatures
+        self._network = network
         self._cache: Dict[str, DNSSeedResult] = {}
         self._last_query_time: float = 0
 
@@ -199,9 +274,9 @@ class DNSSeedDiscovery:
 
             records = []
             for line in stdout.decode().strip().split("\n"):
-                line = line.strip().strip('"')
-                if line:
-                    records.append(line)
+                value = txt_value(line)
+                if value:
+                    records.append(value)
             return records
 
         except asyncio.TimeoutError:
@@ -235,8 +310,7 @@ class DNSSeedDiscovery:
             for line in stdout.decode().split("\n"):
                 if "text =" in line.lower():
                     # Extract the TXT value
-                    txt = line.split("=", 1)[1].strip().strip('"')
-                    records.append(txt)
+                    records.append(txt_value(line.split("=", 1)[1]))
             return records
 
         except Exception as e:
@@ -300,31 +374,29 @@ class DNSSeedDiscovery:
         pubkey_hex: str,
     ) -> bool:
         """
-        Verify the Dilithium signature on a DNS TXT record.
-
-        The signed message is: "v=<version> nodes=<nodes_csv>"
+        Verify the signature on a DNS TXT record: made by the key pinned for ``domain``, over
+        ``record_message(nodes_csv, network)``.
         """
         try:
-            import oqs
+            from ..crypto.pq.dilithium import PQPublicKey, PQSignature, verify
 
-            # Check if this pubkey matches a trusted operator
             operator = self._operators.get(domain)
-            if operator and operator.public_key_hex != pubkey_hex:
-                logger.warning(
-                    f"DNS seed {domain}: pubkey mismatch — "
-                    f"expected {operator.public_key_hex[:32]}..., "
-                    f"got {pubkey_hex[:32]}..."
-                )
+            if operator is None or not operator.is_active:
+                # A key the record brings proves only that someone holding it signed: whoever
+                # controls the domain (or answers for it) has one.
+                logger.warning(f"DNS seed {domain}: no operator key is pinned for it — refused")
                 return False
-
-            message = f"v={version} nodes={nodes_csv}".encode()
-            signature = bytes.fromhex(sig_hex)
-            public_key = bytes.fromhex(pubkey_hex)
-
-            from ..crypto.pq.algorithms import SIG_ALGORITHM, require
-
-            require()
-            return bool(oqs.Signature(SIG_ALGORITHM).verify(message, signature, public_key))
+            pub = PQPublicKey.from_bytes(bytes.fromhex(pubkey_hex))
+            if operator.public_key_hex and operator.public_key_hex.lower() != pubkey_hex.lower():
+                logger.warning(f"DNS seed {domain}: signed by a key other than its operator's")
+                return False
+            if operator.address and pub.to_address().lower() != operator.address.lower():
+                logger.warning(f"DNS seed {domain}: signed by a key other than its operator's")
+                return False
+            if not (operator.public_key_hex or operator.address):
+                return False
+            message = record_message(nodes_csv, self._network, version)
+            return bool(verify(pub, message, PQSignature.from_bytes(bytes.fromhex(sig_hex))))
 
         except ImportError:
             logger.warning("liboqs not available — cannot verify DNS seed signatures")
