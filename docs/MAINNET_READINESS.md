@@ -315,7 +315,8 @@ No code change clears these; each needs a person or an outside party.
      USD markets in QRDX (the testnet's default) needs QRDX-quoted markets or a margin engine
      that prices QRDX (docs/KNOWN_ISSUES.md, "Perps settled in QRDX count one QRDX as one
      dollar"). It cannot change once the network runs.
-8. **The genesis ceremony and operator documentation:**
+8. **The genesis ceremony and operator documentation** (the ceremony's tooling and procedure:
+   docs/GENESIS_CEREMONY.md; rehearsed end to end by `integration_tests/mainnet_rehearsal.py`):
    * who seeds the genesis perp markets' books at launch, and with how much (`CREATE_MARKET`
      naming the market with `liquidity`; a genesis market starts without one —
      docs/TRADING_FEATURES.md §14);
@@ -619,6 +620,23 @@ Items that need a person or an outside party (§3) stay with the user.
 | 6 | §4 PQ crypto implementation: OpenSSL compared with liboqs | **done** (docs/PQ_CRYPTO_BACKEND.md; differential tests; shadow verification). The switch is your decision |
 | 6 | §4 split `state_manager.py` and `node/main.py` | **done**: qrdx/exchange/handlers/ (7,119 → ~1,750 lines); qrdx/node/ by concern (8,904 → 1,215, docs/NODE_LAYOUT.md) |
 | 6 | §4 Ethereum state tests against the EVM | **done** (docs/EVM_CONFORMANCE.md; `evm_conformance` fork: intrinsic gas, refunds, up-front gas, warm sender, create collision, MODEXP, 0x0202). Existing networks schedule the fork |
+
+**Stage 7 — the review of 2026-12-09** ("go through everything and see what needs to be done
+before mainnet"). Every item above stood; this pass looked for what the plan never covered, by
+running the launch path itself:
+
+| Stage | Item | Status |
+|---|---|---|
+| 7 | A genesis ceremony for several operators: signed validator submissions, a reproducible genesis every operator verifies (docs/GENESIS_CEREMONY.md) | **done** (`python -m qrdx.cli.ceremony`; tests/test_genesis_ceremony.py, including a node reproducing the file's hash) |
+| 7 | Genesis refuses a validator key that does not derive to its address on a real network; `create_mainnet_genesis` takes the system-wallet controller (it could not create the system wallets) | **done** |
+| 7 | A mainnet rehearsal: 4 operators, the ceremony, qrdx-mainnet (762) on its default parameters, a validator stopped and restarted | **done**, passes (`python -m integration_tests.mainnet_rehearsal`): finality with 3 of 4, the restarted validator serving after 6 s and signing after 42 s (the 3-epoch doppelganger wait is most of it) |
+| 7 | Found by the rehearsal: a node's first start crashed when its key directory did not exist yet, and wrote its secret key world-readable before narrowing it | **done** |
+| 7 | Default seed nodes named hosts that do not exist (node.qrdx.org, node2, node3) on every network: each network's seeds are listed (`chain_spec.NETWORK_SEEDS`; the testnet's is https://test.qrdx.org), mainnet's with its launch | **done**; mainnet's seed list (≥ 3, a test holds it once mainnet is pinned) and its DNS seed domains are yours |
+| 7 | Startup says where its time goes (`[startup] ready in …`); the DHT bootstrap no longer holds the node's HTTP server until every seed answers or times out | **done**. The public testnet's ~60 s restarts are now visible in its log |
+| 7 | The adversarial harness: a network partition and a long-range branch | next |
+| 7 | A long run watching memory (`qrdx_process_resident_bytes`): the public testnet's node restarts every 8–53 minutes, cause unknown (docs/KNOWN_ISSUES.md) | next; needs the node's exit code and logs |
+| 7 | Operator runbooks: validator operations, incident response, key rotation | next |
+| 7 | Decisions this pass surfaced: the perps settlement asset (one collateral unit is counted as one dollar), mainnet's seeds, the release's genesis pin (`PINNED_NETWORKS`, printed by `ceremony build`) | **yours** |
 
 Not in this plan, and why:
 

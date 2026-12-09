@@ -836,8 +836,14 @@ class TestBootstrapDecentralization:
             assert 'localhost' not in node_url
 
     def test_multiple_bootstrap_nodes(self):
-        from qrdx.constants import BOOTSTRAP_NODES
-        assert len(BOOTSTRAP_NODES) >= 3
+        """A network launches with several seeds (chain_spec.NETWORK_SEEDS): mainnet's are
+        listed by the release that pins its genesis, and that release needs at least three."""
+        from qrdx import chain_spec as cs
+        for network, seeds in cs.NETWORK_SEEDS.items():
+            assert len(set(seeds)) == len(seeds), network
+            assert all(s.startswith("https://") for s in seeds), network
+        if cs.MAINNET_NETWORK_NAME in cs.PINNED_NETWORKS:
+            assert len(cs.NETWORK_SEEDS[cs.MAINNET_NETWORK_NAME]) >= 3
 
     def test_bootstrap_nodes_are_distinct(self):
         from qrdx.constants import BOOTSTRAP_NODES

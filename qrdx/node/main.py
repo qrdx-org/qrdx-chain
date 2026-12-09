@@ -554,10 +554,30 @@ GENESIS_BLOCK_HASH: Optional[str] = None
 # ============================================================================
 
 
+class _StartupClock:
+    """How long each step of startup took, for one line at its end: a node that is slow to come
+    back after a restart (the public testnet's was ~60 s) says where the time went."""
+
+    def __init__(self) -> None:
+        self.start = self.last = time.monotonic()
+        self.steps: list = []
+
+    def mark(self, name: str) -> None:
+        now = time.monotonic()
+        self.steps.append((name, now - self.last))
+        self.last = now
+
+    def report(self) -> str:
+        total = time.monotonic() - self.start
+        slow = ", ".join(f"{n} {d:.1f}s" for n, d in self.steps if d >= 0.05)
+        return f"[startup] ready in {total:.1f}s ({slow or 'every step under 0.05s'})"
+
+
 @app.on_event("startup")
 async def startup():
     global db, self_node_id, http_client, EVM_EXECUTOR, EVM_STATE_MANAGER, GENESIS_BLOCK_HASH
 
+    clock = _StartupClock()
     logger.info("Starting Denaro Node Server...")
 
     # Consensus comes from the chain spec alone on a non-dev network. An environment setting that
@@ -597,7 +617,9 @@ async def startup():
     # Ensure the database directory exists
     os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else ".", exist_ok=True)
 
+    clock.mark("identity")
     db = await Database.create(db_path=db_path)
+    clock.mark("database")
 
     logger.info("Clearing pending transaction pool.")
     await db.remove_all_pending_transactions()
@@ -620,9 +642,11 @@ async def startup():
         logger.info("Genesis block already exists")
 
     # The database must belong to this chain spec before anything applies a block to it.
+    clock.mark("genesis")
     GENESIS_BLOCK_HASH = await _identity._verify_chain_identity()
     _warn_slow_crypto()
     await _identity._verify_trusted_checkpoints()
+    clock.mark("chain identity")
     try:  # a full node's history window (qrdx/history_pruning.py): refuse a bad one at once
         from ..history_pruning import retention as _history_retention
 
@@ -664,7 +688,9 @@ async def startup():
     # Derived state (exchange in memory; account_state + token ledger durable) rebuilt from
     # the canonical chain, so it survives a restart / fresh resync with the network's
     # accept/reject decisions (see _rebuild_derived_state_on_startup).
+    clock.mark("contract system")
     await _derived._rebuild_derived_state_on_startup()
+    clock.mark("derived state")
 
     # Bring the chain index (qrdx/chain_index.py) up to the tip now, once, before the validator
     # starts — not inside a slot. It persists, so this is quick after the first start.
@@ -678,6 +704,7 @@ async def startup():
     except Exception as e:
         logger.warning(f"Chain index warm-up skipped: {e}")
 
+    clock.mark("chain index")
     # Initialize PoS validator if enabled
     validator_node = None
     validator_enabled = os.getenv("QRDX_VALIDATOR_ENABLED", "false").lower() == "true"
@@ -958,7 +985,9 @@ async def startup():
 
     # Peers' transactions over the native transport, on threads of its own (qrdx/node/netd.py;
     # QRDX_P2P=0 keeps them on HTTP).
+    clock.mark("validator and background tasks")
     await _netd.start(CHAIN_SPEC.chain_id, GENESIS_BLOCK_HASH, DENARO_NODE_PORT)
+    clock.mark("peer transport")
 
     logger.info(
         f"✅ JSON-RPC server initialized (dht_* + p2p_* always-on): {len(rpc_server.get_methods())} methods"
@@ -1133,8 +1162,10 @@ async def startup():
     asyncio.create_task(_discovery.periodic_peer_discovery())
     asyncio.create_task(_sync.periodic_update_fetcher())
 
-    # Initialize Kademlia DHT subsystem (non-blocking, non-fatal)
-    await _discovery._init_dht()
+    clock.mark("RPC modules")
+    # The Kademlia DHT, in the background (non-fatal): its bootstrap pings each seed with a
+    # 5 s timeout, and the node served nothing until it was done.
+    asyncio.create_task(_discovery._init_dht())
 
     # The collector's policy (qrdx/node/gc_policy.py): what is alive now is frozen, and full
     # collections run on a timer instead of stopping the node every few seconds under load.
@@ -1144,6 +1175,7 @@ async def startup():
         app.state.gc_task = asyncio.create_task(gc_policy.run())
 
     logger.info(f"Denaro node server started on http://{DENARO_NODE_HOST}:{DENARO_NODE_PORT}")
+    logger.info(clock.report())
     logger.info("Application startup complete.")
 
 

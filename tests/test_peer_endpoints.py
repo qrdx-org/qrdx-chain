@@ -268,3 +268,57 @@ async def test_a_block_page_near_the_tip_of_a_long_chain_is_served():
     calc = node_security.QueryCostCalculator()
     for _ in range(90):  # 90 pages of 512 blocks an hour, wherever they start
         await calc.check_and_update_cost("1.2.3.4", 0, 512)
+
+
+# ── first start ───────────────────────────────────────────────────────────────────────
+
+def test_a_nodes_identity_key_is_saved_on_its_first_start(tmp_path, monkeypatch):
+    """A node pointed at a key directory that did not exist yet crashed at startup (found by
+    integration_tests/mainnet_rehearsal.py); the secret key was written world-readable and
+    narrowed after."""
+    import stat
+
+    from qrdx.node import identity as ident
+
+    key_dir = tmp_path / "new" / "keys"
+    monkeypatch.setattr(ident, "KEY_FILE_PATH", str(key_dir / "node_key.pq"))
+    monkeypatch.setattr(ident, "PUBKEY_FILE_PATH", str(key_dir / "node_key.pq.pub"))
+    secret, public = ident.generate_new_keypair()
+    ident.save_keys(secret, public)
+    assert ident.load_keys() == (secret, public)
+    assert stat.S_IMODE((key_dir / "node_key.pq").stat().st_mode) == 0o600
+    assert stat.S_IMODE(key_dir.stat().st_mode) == 0o700
+
+
+# ── where a node finds its first peers ────────────────────────────────────────────────
+
+def test_a_node_with_no_bootstrap_named_dials_its_networks_seeds():
+    """The defaults named node.qrdx.org, node2 and node3 — hosts that do not exist — on every
+    network. Unset, a node dials its own network's seeds (none on a dev network)."""
+    import subprocess
+    import sys
+
+    from qrdx import chain_spec as cs
+
+    assert cs.NETWORK_SEEDS["qrdx-testnet"] == ("https://test.qrdx.org",)
+    code = ("import os\nfor k in ('QRDX_BOOTSTRAP_NODES','QRDX_BOOTSTRAP_NODE'): "
+            "os.environ.pop(k, None)\nfrom qrdx import constants as C\n"
+            "print(repr((C.NETWORK_NAME, C.BOOTSTRAP_NODES)))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]),
+                         env={k: v for k, v in __import__("os").environ.items()
+                              if not k.startswith("QRDX_BOOTSTRAP")})
+    name, nodes = eval(out.stdout.strip().splitlines()[-1])
+    assert nodes == list(cs.NETWORK_SEEDS.get(name, ()))
+    assert not any("node.qrdx.org" in n for n in nodes)
+
+
+def test_the_node_registers_its_startup_and_shutdown():
+    """A class placed between @app.on_event("startup") and the function took the decorator: the
+    node served requests on a database it never opened (found by the mainnet rehearsal)."""
+    from qrdx.node import main
+
+    handlers = main.app.router.on_startup
+    assert main.startup in handlers and all(callable(h) and not isinstance(h, type)
+                                            for h in handlers)
+    assert main.app.router.on_shutdown

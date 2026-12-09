@@ -622,15 +622,20 @@ class TestGenesisCreator:
     
     def test_create_testnet_genesis(self):
         """Test testnet genesis helper."""
-        validators = [
-            ('qrdx_val_1', hashlib.sha256(b'v1').hexdigest() * 60, Decimal('100000')),
-            ('qrdx_val_2', hashlib.sha256(b'v2').hexdigest() * 60, Decimal('150000')),
-        ]
-        
+        from qrdx.crypto.pq.dilithium import PQPrivateKey
+
+        keys = [PQPrivateKey.generate() for _ in range(2)]
+        validators = [(k.address, k.public_key.to_bytes().hex(), Decimal(stake))
+                      for k, stake in zip(keys, ('100000', '150000'))]
+
         state, block = create_testnet_genesis(validators)
-        
+
         assert state.network_name == 'qrdx-testnet'
         assert len(state.validators) == 2
+        # A real network refuses a key that does not derive to its address.
+        bad = [(validators[0][0], validators[1][1], Decimal('100000'))]
+        with pytest.raises(ValueError):
+            create_testnet_genesis(bad)
 
 
 # =============================================================================

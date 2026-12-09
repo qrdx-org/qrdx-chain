@@ -23,7 +23,8 @@ each ~80 s of the tunnel answering 502 while the container restarts and the node
 resets each time, so the process exits; nothing in the node exits on purpose. Block production
 never waited on the oracle feed (a background thread; it now also fetches its sources at once).
 The node now exports `qrdx_process_resident_bytes`, open files and threads (alert
-`NodeMemoryHigh`). Closing it needs the container's exit code and last log lines
+`NodeMemoryHigh`), and logs what its startup spent its time on (`[startup] ready in …`; on the
+mainnet rehearsal's short chain, 2–4 s). Closing it needs the container's exit code and last log lines
 (`docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.RestartCount}}'`, `docker logs`):
 137 is a kill (out of memory), 139 a segfault. More than one validator would keep the chain
 going through one node's restart.
@@ -103,6 +104,20 @@ count of writes to `blocks` and rollbacks is unchanged (qrdx/chain_index.py). Th
 the node's database is written only through its own connection; a snapshot is restored before
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
+
+## FIXED — A new node crashed on its first start; default seeds did not exist (2026-12-09)
+
+Found by the mainnet rehearsal (`integration_tests/mainnet_rehearsal.py`). A node whose
+`QRDX_NODE_KEY_DIR` did not exist yet crashed at startup writing its identity key (the docker
+entrypoint creates it; a node run any other way did not), and the secret key was written with
+the process's default mode and narrowed to 0600 afterwards. The directory is created owner-only
+and the key file 0600 from the start. The default bootstrap nodes (node.qrdx.org, node2, node3)
+do not exist: a node started without `QRDX_BOOTSTRAP_NODES` now dials its network's own seeds
+(`chain_spec.NETWORK_SEEDS`; the testnet's is https://test.qrdx.org, mainnet's come with its
+launch, a dev network has none). The DNS seed domains in `qrdx/p2p/config.py` do not exist
+either; mainnet's are a launch decision. Startup now logs how long each step took
+(`[startup] ready in …`), and the DHT bootstrap — which pinged every seed with a 5 s timeout —
+no longer holds the HTTP server until it is done.
 
 ## FIXED — Peers behind a Cloudflare tunnel were dialled at port 30303 (2026-12-08)
 

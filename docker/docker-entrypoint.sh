@@ -140,13 +140,13 @@ fi
 # ---------------------------------------------------------------------------
 # STAGE 3 — Bootstrap peer resolution
 # ---------------------------------------------------------------------------
-# An EMPTY QRDX_BOOTSTRAP_NODE is NOT the same as "no bootstrap": qrdx/constants.py
-# treats an empty string as unset and falls back to the public seed node. A node
-# that must not dial out (a local genesis bootstrap) therefore points at itself.
+# An EMPTY QRDX_BOOTSTRAP_NODE means this network's own seeds (qrdx/chain_spec.py
+# NETWORK_SEEDS: qrdx-testnet's is https://test.qrdx.org; a dev network has none). A node
+# that must not dial out (a chain's first node) says 'self': it points at itself.
 BOOTSTRAP="${QRDX_BOOTSTRAP_NODE:-}"
 
 case "${BOOTSTRAP}" in
-    "" | "self")
+    "self")
         BOOTSTRAP="${QRDX_SELF_URL}"
         ;;
     "discover")
@@ -179,6 +179,7 @@ esac
 
 export QRDX_BOOTSTRAP_NODE="${BOOTSTRAP}"
 export QRDX_BOOTSTRAP_NODES="${QRDX_BOOTSTRAP_NODES:-${BOOTSTRAP}}"
+[ -n "${QRDX_BOOTSTRAP_NODES}" ] || BOOTSTRAP="(this network's seeds)"
 
 # ---------------------------------------------------------------------------
 # STAGE 4 — Launch

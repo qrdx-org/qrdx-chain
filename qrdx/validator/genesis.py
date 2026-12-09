@@ -311,6 +311,21 @@ class GenesisCreator:
             logger.error("Invalid public key format")
             return False
 
+        # On a real network the key must stand for the address: a validator whose key derives
+        # to another address can sign nothing as itself (and an entry pairing one operator's
+        # address with another's key is not either's). Dev networks keep test fixtures.
+        if not self.spec.dev:
+            try:
+                from ..crypto.pq.dilithium import PQPublicKey
+
+                derived = PQPublicKey.from_bytes(pk_bytes).to_address()
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"Validator {address}: not a Dilithium public key ({e})")
+                return False
+            if derived.lower() != address.lower():
+                logger.error(f"Validator {address}: its public key derives to {derived}")
+                return False
+
         validator = GenesisValidator(
             address=address,
             public_key=public_key,
@@ -657,6 +672,7 @@ def create_mainnet_genesis(
     pre_allocations: Dict[str, Decimal],
     genesis_time: int,
     chain_spec: ChainSpec,
+    system_wallet_controller: Optional[str] = None,
 ) -> Tuple[GenesisState, GenesisBlock]:
     """
     Create mainnet genesis.
@@ -665,6 +681,8 @@ def create_mainnet_genesis(
         validators: List of (address, public_key, stake) tuples
         pre_allocations: Pre-funded accounts
         genesis_time: Genesis timestamp (must be in future)
+        system_wallet_controller: The PQ address controlling the system wallets until their
+            master sunset (docs/GOVERNANCE.md §3); None: no system wallets
         chain_spec: Mainnet's chain spec — required: mainnet's chain id and parameters are a
             launch decision, never a default (a non-dev spec cannot use another EVM network's
             chain id)
@@ -692,6 +710,8 @@ def create_mainnet_genesis(
         min_genesis_validators=MIN_GENESIS_VALIDATORS,
         initial_supply=GENESIS_SUPPLY,  # every QRDX the genesis allocates
         pre_allocations=pre_allocations,
+        system_wallet_controller=system_wallet_controller,
+        enable_system_wallets=bool(system_wallet_controller),
     )
 
     creator = GenesisCreator(config)

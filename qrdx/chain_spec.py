@@ -561,6 +561,14 @@ QRDX_NETWORKS: Dict[int, str] = {
 # (release procedure: docs/PROTOCOL_UPGRADES.md).
 PINNED_NETWORKS: Dict[str, str] = {}
 
+# Where a node of each network finds its first peers when its operator names none
+# (QRDX_BOOTSTRAP_NODES): node-local, not consensus. Filled in for mainnet with its launch, as
+# PINNED_NETWORKS is. A dev network has none.
+NETWORK_SEEDS: Dict[str, Tuple[str, ...]] = {
+    "qrdx-testnet": ("https://test.qrdx.org",),
+    "qrdx-mainnet": (),
+}
+
 BRIDGE_MIN_REAL_WINDOW = 24 * 3600  # BRIDGE_DEPOSIT_WINDOW's floor outside dev networks
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")

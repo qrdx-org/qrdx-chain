@@ -30,9 +30,11 @@ NODE_DEFAULTS = {
     "QRDX_NODE_HOST": "127.0.0.1",
     "QRDX_NODE_PORT": "3007",
     "QRDX_SELF_URL": "",
-    "QRDX_BOOTSTRAP_NODE": "http://node.qrdx.org",
+    # Unset: the network's own seeds (chain_spec.NETWORK_SEEDS), chosen once the chain spec is
+    # known (below). The old defaults named hosts that do not exist (node.qrdx.org, …).
+    "QRDX_BOOTSTRAP_NODE": "",
     # Comma-separated list of bootstrap nodes
-    "QRDX_BOOTSTRAP_NODES": "http://node.qrdx.org,http://node2.qrdx.org,http://node3.qrdx.org",
+    "QRDX_BOOTSTRAP_NODES": "",
 }
 
 LOGGER_DEFAULTS = {
@@ -359,7 +361,7 @@ for key, default_raw in DEFAULTS.items():
 # These aliases maintain backward compatibility with older code references.
 # New code should use the QRDX_* prefixed versions.
 DENARO_SELF_URL = namespace.get("QRDX_SELF_URL", "")
-DENARO_BOOTSTRAP_NODE = namespace.get("QRDX_BOOTSTRAP_NODE", "http://node.qrdx.org")
+DENARO_BOOTSTRAP_NODE = namespace.get("QRDX_BOOTSTRAP_NODE", "")
 DENARO_DATABASE_PATH = namespace.get("QRDX_DATABASE_PATH", "data/qrdx.db")  # the store's file
 DENARO_NODE_HOST = namespace.get("QRDX_NODE_HOST", "127.0.0.1")
 DENARO_NODE_PORT = namespace.get("QRDX_NODE_PORT", "3007")
@@ -517,20 +519,6 @@ def parse_bootstrap_nodes(nodes_str: str) -> list:
     return nodes
 
 
-# Parse bootstrap nodes from environment
-_bootstrap_nodes_raw = namespace.get("QRDX_BOOTSTRAP_NODES", "")
-
-# BOOTSTRAP_NODES_PARSED contains full node info including public keys
-BOOTSTRAP_NODES_PARSED = (
-    parse_bootstrap_nodes(_bootstrap_nodes_raw)
-    if _bootstrap_nodes_raw
-    else [parse_bootstrap_node(DENARO_BOOTSTRAP_NODE)]
-)
-
-# BOOTSTRAP_NODES contains just the HTTP URLs for backward compatibility
-BOOTSTRAP_NODES = [node.url for node in BOOTSTRAP_NODES_PARSED]
-
-
 # ==================================================================================
 # CHAIN SPEC — network identity, consensus parameters, upgrade schedule
 # ==================================================================================
@@ -556,6 +544,17 @@ _NETWORK_PARAMS = CHAIN_SPEC.params
 # chain id, which is what stops a transaction signed for one network executing on another.
 CHAIN_ID = CHAIN_SPEC.chain_id
 NETWORK_NAME = CHAIN_SPEC.network
+
+# Bootstrap nodes: QRDX_BOOTSTRAP_NODES, else QRDX_BOOTSTRAP_NODE, else this network's seeds
+# (chain_spec.NETWORK_SEEDS; none for a dev network). BOOTSTRAP_NODES_PARSED holds each one's
+# details (an @-schema's node id); BOOTSTRAP_NODES their URLs.
+_bootstrap_nodes_raw = str(namespace.get("QRDX_BOOTSTRAP_NODES", "") or "") or str(
+    DENARO_BOOTSTRAP_NODE or ""
+)
+if not _bootstrap_nodes_raw.strip():
+    _bootstrap_nodes_raw = ",".join(_chain_spec.NETWORK_SEEDS.get(NETWORK_NAME, ()))
+BOOTSTRAP_NODES_PARSED = parse_bootstrap_nodes(_bootstrap_nodes_raw)
+BOOTSTRAP_NODES = [node.url for node in BOOTSTRAP_NODES_PARSED]
 
 
 # ==================================================================================

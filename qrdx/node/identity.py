@@ -82,8 +82,15 @@ def generate_new_keypair() -> Tuple[bytes, bytes]:
 
 
 def save_keys(secret_key: bytes, public_key: bytes) -> None:
-    """Persist keys to disk with restrictive permissions."""
-    with open(KEY_FILE_PATH, "wb") as f:
+    """Persist keys to disk with restrictive permissions. The key directory is created (owner
+    only) on a node's first start: a node pointed at a directory that did not exist yet crashed
+    at startup. The secret key is created 0600 — it used to be written with the process's
+    default mode and narrowed afterwards, readable by anyone on the host in between."""
+    key_dir = os.path.dirname(KEY_FILE_PATH)
+    if key_dir:
+        os.makedirs(key_dir, mode=0o700, exist_ok=True)
+    fd = os.open(KEY_FILE_PATH, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
         f.write(secret_key)
     os.chmod(KEY_FILE_PATH, 0o600)
 
