@@ -12,7 +12,7 @@ import random
 import time
 import traceback
 from contextlib import asynccontextmanager
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException
@@ -444,6 +444,58 @@ async def periodic_update_fetcher():
             traceback.print_exc()
 
 
+async def _peer_block_hash(node_interface: NodeInterface, height: int) -> Optional[str]:
+    resp = await node_interface.get_block(str(height))
+    if not (resp and resp.get("ok")):
+        return None
+    block = (resp.get("result") or {}).get("block") or {}
+    return block.get("hash") or block.get("block_hash")
+
+
+async def _pick_sync_peer(
+    node_id: Optional[str], local_height: int
+) -> Optional[Tuple[dict, NodeInterface, dict]]:
+    """The peer to sync from: the one named, else the first of the active peers that answers,
+    is on this network and — while this node is below a trusted checkpoint — holds that
+    checkpoint (qrdx/checkpoints.py ``peer_holds_checkpoints``). One peer was taken at random
+    and the sync abandoned if it would not do, so a node shown an attacker's peers first kept
+    choosing them. → (peer, its interface, its status), or None."""
+    from qrdx import checkpoints
+
+    if node_id:
+        named = NodesManager.get_peer(node_id)
+        candidates = [{**named, "node_id": node_id}] if named else []
+    else:
+        candidates = NodesManager.get_propagate_peers(limit=8)
+    if not candidates:
+        logger.warning("[SYNC] Aborting: No known (or specified) peer to sync from.")
+        return None
+    for peer in candidates:
+        url, pid = peer.get("url"), peer.get("node_id")
+        if not url:
+            continue
+        logger.info(f"[SYNC] Attempting to sync with peer {pid} at {url}")
+        ni = NodeInterface(url, client=_node.http_client, db=_node.db)
+        resp = await ni.get_status()
+        if not (resp and resp.get("ok")):
+            logger.warning(f"[SYNC] Failed to get chain status from {url}.")
+            continue
+        status = resp["result"]
+        if not await _identity._drop_if_incompatible(pid, status.get("network"), "sync"):
+            continue
+        ok, why = await checkpoints.peer_holds_checkpoints(
+            url,
+            local_height,
+            int(status.get("height", -1)),
+            lambda h, ni=ni: _peer_block_hash(ni, h),
+        )
+        if not ok:
+            logger.warning(f"[SYNC] Not syncing from {pid} ({url}): {why}")
+            continue
+        return peer, ni, status
+    return None
+
+
 async def _sync_blockchain(node_id: Optional[str] = None):
     """Synchronizes the local blockchain with proper state management"""
     # Bail out early if a sync is already running — don't raise an exception.
@@ -455,40 +507,14 @@ async def _sync_blockchain(node_id: Optional[str] = None):
         async with _node.security.sync_state_manager.acquire_sync():
             logger.info("[SYNC] Starting blockchain synchronization process...")
 
-            peer_to_sync_from = None
-            if node_id:
-                peer_to_sync_from = NodesManager.get_peer(node_id)
-                if peer_to_sync_from:
-                    peer_to_sync_from["node_id"] = node_id
-            else:
-                active_peers = NodesManager.get_propagate_peers(limit=1)
-                if active_peers:
-                    peer_to_sync_from = active_peers[0]
-
-            if not peer_to_sync_from:
-                logger.warning("[SYNC] Aborting: No known (or specified) peer to sync from.")
-                return
-
-            peer_url = peer_to_sync_from["url"]
-            peer_id = peer_to_sync_from["node_id"]
-            logger.info(f"[SYNC] Attempting to sync with peer {peer_id} at {peer_url}")
-
-            node_interface = NodeInterface(peer_url, client=_node.http_client, db=_node.db)
-
             last_local_block = await _node.db.get_last_block()
             local_height = last_local_block["id"] if last_local_block else -1
 
-            remote_status_resp = await node_interface.get_status()
-
-            if not (remote_status_resp and remote_status_resp.get("ok")):
-                logger.warning(f"[SYNC] Failed to get chain status from {peer_url}. Aborting.")
+            picked = await _pick_sync_peer(node_id, local_height)
+            if picked is None:
                 return
-
-            remote_status = remote_status_resp["result"]
-            if not await _identity._drop_if_incompatible(
-                peer_id, remote_status.get("network"), "sync"
-            ):
-                return
+            peer_to_sync_from, node_interface, remote_status = picked
+            peer_id = peer_to_sync_from["node_id"]
             remote_height = remote_status["height"]
 
             logger.info(f"[SYNC] Local height: {local_height}, Remote height: {remote_height}")

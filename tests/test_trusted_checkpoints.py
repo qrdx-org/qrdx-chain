@@ -114,3 +114,61 @@ def test_a_node_offline_past_the_weak_subjectivity_period_is_warned(monkeypatch)
     assert warning and CP.ENV in warning
     monkeypatch.setenv(CP.ENV, f"200:{H}")            # a newer trusted checkpoint: no warning
     assert CP.staleness_warning(100, 1_000.0, 1_000.0 + period + 1) is None
+
+
+# ── a node below its checkpoint syncs only from peers on the trusted chain ─────────────────
+
+async def test_a_peer_is_synced_from_only_if_its_chain_holds_the_checkpoints():
+    """Every block below a checkpoint passes the checks of its own height: a node that synced
+    another history (old keys, from far back) found out only at the checkpoint, holding that
+    history and its finality by then (integration_tests/long_range.py)."""
+    from qrdx import checkpoints as C
+
+    C._PEER_VERDICTS.clear()
+    cps = {444: "ab" * 32}
+
+    def chain(hashes):
+        async def at(h):
+            return hashes.get(h)
+        return at
+
+    ok, _ = await C.peer_holds_checkpoints("http://a", 0, 600, chain({444: "ab" * 32}), cps)
+    assert ok
+    ok, why = await C.peer_holds_checkpoints("http://b", 0, 600, chain({444: "cd" * 32}), cps)
+    assert not ok and "not the trusted checkpoint" in why
+    ok, why = await C.peer_holds_checkpoints("http://c", 0, 400, chain({}), cps)
+    assert not ok and "does not reach" in why                 # cannot show it leads there
+    ok, _ = await C.peer_holds_checkpoints("http://b2", 444, 600, chain({}), cps)
+    assert ok                                                 # past the checkpoint: nothing pending
+    C._PEER_VERDICTS.clear()
+
+
+async def test_sync_skips_peers_off_the_trusted_chain(monkeypatch):
+    from qrdx import checkpoints as C
+    from qrdx.node import sync
+    from qrdx.node.nodes_manager import NodesManager
+
+    C._PEER_VERDICTS.clear()
+    monkeypatch.setattr(C, "trusted", lambda environ=None: {444: "ab" * 32})
+    peers = [{"node_id": "qxB", "url": "http://b"}, {"node_id": "qxA", "url": "http://a"}]
+    monkeypatch.setattr(NodesManager, "get_propagate_peers", staticmethod(lambda limit=10: peers))
+    hashes = {"http://b": "cd" * 32, "http://a": "ab" * 32}
+
+    class _NI:
+        def __init__(self, url, client=None, db=None):
+            self.url = url
+
+        async def get_status(self):
+            return {"ok": True, "result": {"height": 600, "network": {}}}
+
+        async def get_block(self, h):
+            return {"ok": True, "result": {"block": {"hash": hashes[self.url]}}}
+
+    async def compatible(*a, **k):
+        return True
+
+    monkeypatch.setattr(sync, "NodeInterface", _NI)
+    monkeypatch.setattr(sync._identity, "_drop_if_incompatible", compatible)
+    picked = await sync._pick_sync_peer(None, 0)
+    assert picked is not None and picked[0]["node_id"] == "qxA"     # B shown first, skipped
+    C._PEER_VERDICTS.clear()

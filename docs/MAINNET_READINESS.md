@@ -290,8 +290,9 @@ No code change clears these; each needs a person or an outside party.
    tip block, signed with the validator's key), a block built to parse slowly, and a flood of
    transactions every node must refuse. A partition and a long-range branch are not covered
    yet. Its first runs found a refused EVM transaction being answered as admitted, and that
-   refusals were logged at ERROR with a traceback (docs/KNOWN_ISSUES.md).* *Partitions are
-   covered since 2026-12-09 (`integration_tests/partition.py`); a long-range branch is not yet.*
+   refusals were logged at ERROR with a traceback (docs/KNOWN_ISSUES.md).* *Partitions and a
+   long-range branch are covered since 2026-12-09 (`integration_tests/partition.py`,
+   `integration_tests/long_range.py`).*
 
    **250 ms slots must be measured there.** Round trips between continents are 100–250 ms, before
    Python processing and a 3.3 KB signature per block. The time parameters live in the chain spec
@@ -635,7 +636,7 @@ running the launch path itself:
 | 7 | Default seed nodes named hosts that do not exist (node.qrdx.org, node2, node3) on every network: each network's seeds are listed (`chain_spec.NETWORK_SEEDS`; the testnet's is https://test.qrdx.org), mainnet's with its launch | **done**; mainnet's seed list (≥ 3, a test holds it once mainnet is pinned) and its DNS seed domains are yours |
 | 7 | Startup says where its time goes (`[startup] ready in …`); the DHT bootstrap no longer holds the node's HTTP server until every seed answers or times out | **done**. The public testnet's ~60 s restarts are now visible in its log |
 | 7 | The adversarial harness: a network partition | **done**, passes (`QRDX_NUM_VALIDATORS=4 python -m integration_tests.partition`, 5 containers behind links that cut and heal): validator 0 cut off — the other 3/4 of the stake kept finalizing, one chain 5 s after the heal; an even split — neither side finalized, one chain 8 s after the heal and finality resumed; nobody slashed, every validator signing again |
-| 7 | The adversarial harness: a long-range branch (old keys rebuilding history from far back) | next |
+| 7 | The adversarial harness: a long-range branch (old keys rebuilding history from far back) | **done**, passes (`python -m integration_tests.long_range`). Found: a new node shown the attacker's peers first synced their history up to its checkpoint and was stuck there for good; now it syncs only from peers whose chain holds its checkpoint |
 | 7 | A long run watching memory (`qrdx_process_resident_bytes`; `QRDX_MEMORY_PROFILE` traces allocations) | **done**: found every node holding ~1.4 GB of transactions for its peers under load (a count-bounded pool of 262,144 PQ-signed transactions); bounded by bytes now (`QRDX_P2P_POOL_MB`, 256), the soak levels off at ~700 MB a node |
 | 7 | The public testnet's node restarts every 8–53 minutes (docs/KNOWN_ISSUES.md) | open: its traffic is too light for the pool to explain it; needs the node's exit code and logs |
 | 7 | Operator runbooks: validator operations, incident response, key rotation | **done** (docs/RUNBOOK.md: an entry per alert; `scripts/validator/keystore.py rekey` for a new keystore password) |

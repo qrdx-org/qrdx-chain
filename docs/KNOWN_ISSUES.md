@@ -105,6 +105,21 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — A new node shown an attacker's history first could never reach its checkpoint (2026-12-09)
+
+**Severity: high (a new node's liveness against a long-range branch).** Found by
+`integration_tests/long_range.py`: an attacker's network on the same genesis with the same
+validator keys (old keys) built and finalized its own history. A new node given the honest
+network's checkpoint, and told of the attacker's nodes first, synced the attacker's blocks up to
+the checkpoint's height — each passes the checks of its own height — was refused there, and
+then held that history and its finality: it could never leave it. While below a checkpoint, a
+node now syncs only from peers whose block at the checkpoint's height is the checkpoint (pull
+sync tries its peers in turn instead of one at random) and refuses blocks pushed by any other.
+Rerun live: the new node follows the honest chain within 20 s; the honest network kept every
+finalized block. Not done: the honest network records no double-sign evidence from the other
+history (it refuses those blocks first); for the keys of validators that have left — the
+long-range case — nothing is left to slash.
+
 ## FIXED — Every node held ~1.4 GB of transactions for its peers (2026-12-09)
 
 **Severity: high (memory; an out-of-memory kill under load).** Found by a soak at 300

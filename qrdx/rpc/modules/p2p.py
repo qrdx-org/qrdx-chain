@@ -931,6 +931,39 @@ class P2PModule(RPCModule):
                     except Exception as e:
                         logger.error(f"Block #{ahead.height}, built on {block_no}: {e}")
 
+    async def _pushed_below_a_checkpoint(self) -> str:
+        """Why a batch pushed by the caller is refused while this node is below a trusted
+        checkpoint, or "": only a peer whose chain holds the checkpoint pushes this node toward
+        it (qrdx/checkpoints.py ``peer_holds_checkpoints``; the same rule as pull sync). Asked
+        before the block lock: it may ask the caller over the network."""
+        from ... import checkpoints
+
+        tip = int(await self._db.get_next_block_id()) - 1
+        if not checkpoints.pending(tip):
+            return ""
+        url = self._sender_url()
+        if not url:
+            return "below a trusted checkpoint: only a peer that shows it is on its chain pushes"
+        import httpx
+
+        from ...node.nodes_manager import NodeInterface
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            ni = NodeInterface(url, client=client, db=self._db)
+
+            async def hash_at(height: int) -> Optional[str]:
+                resp = await ni.get_block(str(height))
+                if not (resp and resp.get("ok")):
+                    return None
+                block = (resp.get("result") or {}).get("block") or {}
+                return block.get("hash") or block.get("block_hash")
+
+            ok, why = await checkpoints.peer_holds_checkpoints(url, tip, 2**62, hash_at)
+        if ok:
+            return ""
+        logger.warning(f"Refusing blocks pushed by {url}: {why}")
+        return f"not on the trusted chain: {why}"
+
     @rpc_method
     @peer_only
     async def submitBlocks(self, blocks: List[Dict]) -> Dict:
@@ -951,6 +984,10 @@ class P2PModule(RPCModule):
         # Sync guard
         if self._security.sync_state_manager.is_syncing:
             return {"ok": False, "error": "Node is synchronizing"}
+
+        refused = await self._pushed_below_a_checkpoint()
+        if refused:
+            return {"ok": False, "error": refused}
 
         async with self._block_processing_lock:
             next_expected = await self._db.get_next_block_id()

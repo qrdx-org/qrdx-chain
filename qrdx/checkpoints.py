@@ -85,6 +85,67 @@ def checkpoint_error(
     return ""
 
 
+def pending(tip: int, checkpoints: Optional[Dict[int, str]] = None) -> Dict[int, str]:
+    """The trusted checkpoints above ``tip``: the chain this node does not hold yet must reach
+    them."""
+    cps = trusted() if checkpoints is None else checkpoints
+    return {h: v for h, v in cps.items() if h > int(tip)}
+
+
+# Peers judged against the checkpoints above this node's tip, by URL: (holds them, when).
+_PEER_VERDICTS: Dict[str, Tuple[bool, str, float]] = {}
+_VERDICT_SECONDS = 60.0
+
+
+async def peer_holds_checkpoints(
+    url: str,
+    tip: int,
+    remote_height: int,
+    block_hash_at: Any,
+    checkpoints: Optional[Dict[int, str]] = None,
+) -> Tuple[bool, str]:
+    """Whether the peer at ``url`` is on the trusted chain as far as this node needs it: its
+    blocks at every trusted checkpoint above this node's ``tip`` are the checkpoints. A node
+    below a checkpoint syncs only from such a peer. Every block below a checkpoint passes the
+    checks of its own height, so a node that synced another history (an attacker's, built with
+    old keys from far back) found out only at the checkpoint's height — holding that history
+    and its finality by then, it could not leave it (found by integration_tests/long_range.py).
+    A peer whose chain does not reach the checkpoint yet cannot show it leads there, and is not
+    synced from either. ``block_hash_at(height)``: the peer's block hash there (awaitable), or
+    None. → (yes, why not)."""
+    import time as _time
+
+    want = pending(tip, checkpoints)
+    if not want:
+        return True, ""
+    now = _time.monotonic()
+    known = _PEER_VERDICTS.get(url)
+    if known is not None and now - known[2] < _VERDICT_SECONDS:
+        return known[0], known[1]
+    verdict, why = True, ""
+    for height in sorted(want):
+        if int(remote_height) < height:
+            verdict, why = False, f"its chain does not reach the trusted checkpoint at {height}"
+            break
+        try:
+            got = await block_hash_at(height)
+        except Exception as e:  # noqa: BLE001 — an unreachable peer proves nothing
+            got, why = None, f"could not read its block {height}: {e}"
+        if got is None:
+            verdict, why = False, why or f"it does not show its block {height}"
+            break
+        if str(got).lower().removeprefix("0x") != want[height]:
+            verdict, why = False, (
+                f"its block {height} is {str(got)[:16]}…, not the trusted checkpoint "
+                f"{want[height][:16]}…"
+            )
+            break
+    if len(_PEER_VERDICTS) > 1024:
+        _PEER_VERDICTS.clear()
+    _PEER_VERDICTS[url] = (verdict, why, now)
+    return verdict, why
+
+
 def highest_at_or_below(height: int, checkpoints: Optional[Dict[int, str]] = None) -> int:
     """The highest trusted checkpoint height at or below ``height`` (-1 if none)."""
     cps = trusted() if checkpoints is None else checkpoints

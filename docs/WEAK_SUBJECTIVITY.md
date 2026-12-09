@@ -37,6 +37,15 @@ A checkpoint the operator gives that contradicts the spec's is a startup error.
   checkpoint is the trusted chain up to it.
 - **Reorganization.** Nothing rolls back below the highest checkpoint the node holds, or below
   finality, whichever is higher. That applies to sync's reorganization and to fork choice.
+- **Who a node syncs from.** While it is below a checkpoint, a node syncs only from a peer
+  whose block at the checkpoint's height is the checkpoint, and refuses blocks pushed by any
+  other (`checkpoints.peer_holds_checkpoints`; pull sync tries its peers in turn). Every block
+  below a checkpoint passes the checks of its own height, so a node that synced another history
+  found out only at the checkpoint — holding that history and its finality by then, it could not
+  leave it. Found and verified live by `integration_tests/long_range.py`: an attacker's network on
+  the same genesis with the same validator keys builds and finalizes its own history; a new node
+  given the honest network's checkpoint and shown the attacker's peers first follows the honest
+  chain, and the honest network keeps everything it finalized.
 - **Startup.** A node whose database holds another block at a checkpoint height is on another
   chain. It refuses to start.
 - **Staleness.** The weak-subjectivity period is how long a validator's stake stays slashable

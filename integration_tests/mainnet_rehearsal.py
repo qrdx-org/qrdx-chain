@@ -31,6 +31,7 @@ import sys
 import time
 from decimal import Decimal
 from pathlib import Path
+from typing import Optional
 
 import httpx
 
@@ -53,21 +54,24 @@ def _inherited_env() -> dict:
     return {k: v for k, v in os.environ.items() if k not in governed}
 
 
-def ceremony(work: Path, genesis_delay: int):
-    """Keystores, submissions, the ceremony file and the genesis — and every operator's check."""
+def ceremony(work: Path, genesis_delay: int, network: Optional[str] = None,
+             chain_id: Optional[int] = None):
+    """Keystores, submissions, the ceremony file and the genesis — and every operator's check.
+    Mainnet's unless ``network`` / ``chain_id`` name another (non-dev) network."""
     from qrdx import chain_spec as cs
     from qrdx import genesis_ceremony as gc
     from qrdx.crypto.pq.dilithium import PQPrivateKey
     from qrdx.validator.keystore import write_keystore
     from qrdx.wallet_v2 import PQWallet
 
+    network = network or cs.MAINNET_NETWORK_NAME
+    chain_id = chain_id or cs.MAINNET_CHAIN_ID
     work.mkdir(parents=True, exist_ok=True)
     wallets, names = [], []
     for i in range(N):
         w = PQWallet(PQPrivateKey.generate())
         write_keystore(w, PASSWORD, work / f"validator{i}.json")
-        sub = gc.submission(w, cs.MAINNET_NETWORK_NAME, cs.MAINNET_CHAIN_ID, "100000",
-                            operator=f"operator {i}")
+        sub = gc.submission(w, network, chain_id, "100000", operator=f"operator {i}")
         (work / f"submission{i}.json").write_text(json.dumps(sub, indent=2))
         wallets.append(w)
         names.append(f"submission{i}.json")
@@ -75,8 +79,8 @@ def ceremony(work: Path, genesis_delay: int):
     holder = PQWallet(PQPrivateKey.generate())
     rest = Decimal(10_000_000) - N * Decimal(100_000) - Decimal(14_000)
     cer = {
-        "network": cs.MAINNET_NETWORK_NAME,
-        "chain_id": cs.MAINNET_CHAIN_ID,
+        "network": network,
+        "chain_id": chain_id,
         "genesis_time": int(time.time()) + genesis_delay,
         "params": {},
         "allocations": {holder.address: str(rest)},
@@ -94,9 +98,12 @@ def ceremony(work: Path, genesis_delay: int):
 
 
 class Node:
-    def __init__(self, i, work, port, ports, genesis):
+    def __init__(self, i, work, port, ports, genesis, home=None, keystore=True, extra=None):
+        """Node ``i`` on ``port``, its peers on ``ports``. ``home``: its directory [work/node<i>];
+        ``keystore``: run validator ``i`` (work/validator<i>.json) or, False, a full node;
+        ``extra``: more environment."""
         self.i, self.port, self.url = i, port, f"http://127.0.0.1:{port}"
-        home = work / f"node{i}"
+        home = Path(home) if home else work / f"node{i}"
         (home / "databases").mkdir(parents=True, exist_ok=True)
         self.log = home / "node.log"
         others = ",".join(f"http://127.0.0.1:{p}" for p in ports if p != port)
@@ -119,6 +126,11 @@ class Node:
             "PYTHONWARNINGS": "ignore",
             "QRDX_NATIVE_THREADS": str(max(2, (os.cpu_count() or 4) // N)),
         }
+        if not keystore:
+            self.env["QRDX_VALIDATOR_ENABLED"] = "false"
+            for k in ("QRDX_VALIDATOR_WALLET", "QRDX_VALIDATOR_PASSWORD"):
+                self.env.pop(k, None)
+        self.env.update(extra or {})
         self.proc = None
         self.started = 0.0
 
