@@ -156,22 +156,23 @@ def test_validator_priced_markets_are_listed_by_governance_only(m):
 
     gov = Governance()
     listing = gov._check_action("list_market", {"base_token": "SOL", "max_leverage": 10,
-                                                "sz_decimals": 2}, 1)
-    assert listing == {"base_token": "SOL", "max_leverage": 10, "sz_decimals": 2}
+                                                "sz_decimals": 2, "liquidity": "20000"}, 1)
+    assert listing == {"base_token": "SOL", "max_leverage": 10, "sz_decimals": 2,
+                       "liquidity": "20000"}
     for bad in ({"base_token": "gold:XAU"}, {"base_token": "0x" + "1" * 40},
                 {"base_token": "QRDX"}, {"base_token": "SOL", "max_leverage": "x"},
                 {"base_token": "SOL", "sz_decimals": 9}):
         with pytest.raises(GovernanceError):
-            gov._check_action("list_market", bad, 1)
+            gov._check_action("list_market", {**bad, "liquidity": "20000"}, 1)
     monkey_quote = constants.PERP_QUOTE
-    out = m._list_market(listing)
+    out = m._list_market(listing, ALICE)
     market = m.clearinghouse.markets[out["market_id"]]
     assert market.base == "SOL" and market.quote == monkey_quote
     assert market.max_leverage == 10 and market.sz_decimals == 2 and not market.spot_token
     with pytest.raises(GovernanceError):
-        m._list_market(listing)                                    # listed once
+        m._list_market(listing, ALICE)                             # listed once
     with pytest.raises(GovernanceError):
-        m._list_market({"base_token": "AVAX", "max_leverage": 1000})
+        m._list_market({"base_token": "AVAX", "max_leverage": 1000}, ALICE)
 
 
 def test_no_one_changes_another_accounts_leverage_or_orders(m):

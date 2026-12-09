@@ -11,6 +11,7 @@ are exchange transactions signed with the wallet's post-quantum key.
     qrdx-wallet gov propose-spend validator.json 0x…0008 0xPQ… 250000 --memo "Q3 grants"
     qrdx-wallet gov propose-freeze validator.json
     qrdx-wallet gov propose-fork validator.json randao
+    qrdx-wallet gov propose-listing validator.json SOL --liquidity 20000
     qrdx-wallet gov vote validator.json 3 yes
     qrdx-wallet gov veto holder.json 3 50000
     qrdx-wallet gov execute any.json 3
@@ -180,6 +181,49 @@ def propose_fork_cmd(wallet_file, fork, memo, node, wait, yes):
         params,
         f"Propose: approve fork {fork} at height {params['height']} "
         f"(definition {params['definition_hash'][:16]}…; must execute by block {approve_by})",
+        wait,
+        yes,
+        group="gov",
+    )
+
+
+@gov.command("propose-listing")
+@click.argument("wallet_file", type=click.Path(exists=True))
+@click.argument("base")
+@click.option(
+    "--liquidity",
+    required=True,
+    help="Your perps collateral for the market's book (at least PERP_MARKET_MIN_LIQUIDITY)",
+)
+@click.option("--max-leverage", default=None, type=int, help="The market's maximum leverage")
+@click.option("--sz-decimals", default=None, type=int, help="Size decimals of its order grid")
+@memo_option
+@node_option
+@wait_option
+@yes_option
+def propose_listing_cmd(
+    wallet_file, base, liquidity, max_leverage, sz_decimals, memo, node, wait, yes
+):
+    """Propose listing BASE (an off-chain asset's symbol: SOL, AVAX, …) as a perp the
+    validators price. When it executes, LIQUIDITY of your perps collateral becomes the
+    market's liquidity vault, which the protocol quotes on its book (docs/TRADING_FEATURES.md
+    §14): deposit it (qrdx-wallet perp deposit) before then."""
+    params = {
+        "action": "list_market",
+        "base_token": base,
+        "liquidity": str(Decimal(liquidity)),
+        "memo": memo,
+    }
+    if max_leverage is not None:
+        params["max_leverage"] = max_leverage
+    if sz_decimals is not None:
+        params["sz_decimals"] = sz_decimals
+    _send(
+        node,
+        wallet_file,
+        "GOV_PROPOSE",
+        params,
+        f"Propose: list the {base} perp with {liquidity} of your collateral as its book",
         wait,
         yes,
         group="gov",

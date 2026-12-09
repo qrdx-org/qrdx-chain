@@ -152,11 +152,6 @@ produced the same genesis block.
    state, also add a forward-vs-rebuild equivalence chain that crosses `H`.
 5. Schedule it in each network's spec (§8), then have it approved on chain (§4a).
 
-Parameters can't change at a fork yet. A fork may only change a parameter marked
-`height_aware`, meaning every consumer reads it through `ChainSpec.param_at(name, height)`.
-None is marked yet, so the validator rejects any fork that sets `params`. To make a parameter
-adjustable, route all its readers through `param_at`, then mark it.
-
 ## 4a. On-chain approval
 
 A scheduled fork doesn't activate just because a release lists it. On every real network, a
@@ -188,6 +183,27 @@ LtHash accumulator updated per change instead of a hash over every entry in orde
 the exchange). Each root getter takes the height of the block it is computed for and branches
 on `is_active("incremental_state_root", height)`, so a network created without it can switch
 to it at a fork. New networks have it from genesis.
+
+## 4b. Parameters a fork changes
+
+A fork may set `params` as well as (or instead of) `features`, but only parameters marked
+`height_aware`: every consumer reads them through `chain_spec.param_in_force(name, height)`, the
+genesis value as changed by every fork reached by `height` **and approved in time** (the same
+approval as a fork's features, §4a). `ChainSpec.param_at` is the schedule alone and is not for
+consensus code: before `param_in_force` existed, `BLOCK_EXCHANGE_GAS_LIMIT` was read through it,
+so a fork nobody approved would have changed the gas a block may carry.
+
+The parameters a fork may change today:
+
+| Parameter | Read at |
+|---|---|
+| `BLOCK_EXCHANGE_GAS_LIMIT` | the block's height (docs/BLOCK_LIMITS.md) |
+| `GOV_VOTING_PERIOD_BLOCKS` | the block that opens a proposal |
+| `GOV_TIMELOCK_BLOCKS`, `GOV_EXECUTION_WINDOW_BLOCKS` | the block that passes it |
+
+A proposal keeps the deadlines it was given. A fork naming any other parameter is refused by
+every node. To make another parameter adjustable, route every reader through `param_in_force`
+with the height of the block being applied, then mark it `height_aware`.
 
 ## 5. Peers: fork ids (EIP-2124)
 
@@ -287,10 +303,16 @@ on mainnet. `create_mainnet_genesis` requires a non-dev spec on 762 / `qrdx-main
 ## 8. Operator procedure: shipping an upgrade
 
 1. **Release** software containing the gated code and the feature in `FEATURES`, plus the
-   network's genesis file with the new fork appended: `{"name", "height", "features"}`.
-   Choose the height far enough ahead for operators to upgrade and for the vote, its timelock
-   and the approval lead to fit before it (on mainnet that is days of blocks). Sign the release
-   (§8a).
+   network's genesis file with the new fork appended: `{"name", "height", "features",
+   "params"?}`. Choose the height far enough ahead for operators to upgrade and for the vote,
+   its timelock and the approval lead to fit before it (on mainnet that is days of blocks). Sign
+   the release (§8a). `python -m qrdx.cli.fork schedule <genesis_config.json> --name … --height
+   auto --node <url> --feature … --param NAME=VALUE` appends it: it validates the fork as every
+   node will, refuses a node of another network, and with `--height auto` schedules it past the
+   network's tip + the timelock + the approval lead + `--margin` (a day by default). `python -m
+   qrdx.cli.fork show <file> --node <url>` lists the forks and their approval. In the docker
+   stacks the genesis file is `/app/data/genesis_config.json` on the node's volume
+   (`docker compose … run --rm node python -m qrdx.cli.fork …`).
 2. **Operators upgrade** before the height. The node checks the new schedule at start: past
    forks unchanged, nothing inserted behind the chain.
 3. **Approve it on chain.** A validator runs `qrdx-wallet gov propose-fork validator.json <fork>`.

@@ -14,6 +14,35 @@ Companions: [UNIFIED_ACCOUNT_IDENTITY.md](UNIFIED_ACCOUNT_IDENTITY.md),
 
 # Open defects
 
+## OPEN — The public testnet's node restarts every 8–53 minutes
+
+**Severity: high for the testnet (each restart stops the chain ~105 s), cause unknown.** Seen
+2026-12-08 on test.qrdx.org (one validator behind a Cloudflare tunnel): seven gaps in 3.75 hours,
+each ~80 s of the tunnel answering 502 while the container restarts and the node starts, then
+24 s of the validator's doppelganger listening (3 epochs) before it signs. The node's uptime
+resets each time, so the process exits; nothing in the node exits on purpose. Block production
+never waited on the oracle feed (a background thread; it now also fetches its sources at once).
+The node now exports `qrdx_process_resident_bytes`, open files and threads (alert
+`NodeMemoryHigh`). Closing it needs the container's exit code and last log lines
+(`docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.RestartCount}}'`, `docker logs`):
+137 is a kill (out of memory), 139 a segfault. More than one validator would keep the chain
+going through one node's restart.
+
+## OPEN — Perps settled in QRDX count one QRDX as one dollar
+
+**Severity: high for a QRDX-settled mainnet; none for the testnet's purpose.** Markets are
+quoted in `PERP_QUOTE` (USD) and margined in `PERP_COLLATERAL_TOKEN`; the clearinghouse treats
+one unit of collateral as one unit of the quote (docs/PERPS_CLEARINGHOUSE.md, Hyperliquid's USDC
+model — the project's decision was a USD stablecoin on mainnet). With QRDX as the settlement
+asset (the testnet's default), a BTC-USD position's dollar PnL is paid as that many QRDX, its
+margin is counted in QRDX as dollars, and QRDX's own price moves nobody's equity. The settlement
+asset is chosen per network in the chain spec; it cannot change on a running network (every
+margin account holds the old one). QRDX-settled markets on mainnet need one of: markets quoted
+in QRDX (BTC-QRDX, priced BTC/USD ÷ QRDX/USD from validator votes or QRDX's on-chain spot pool
+against a bridged stablecoin), or a margin engine that values collateral at its USD price.
+Per-market settlement assets (a market chosen to settle in QRDX or in a stablecoin, as
+Hyperliquid's builder markets do) need the clearinghouse split into one per settlement asset.
+
 ## OPEN — An unexplained cluster of crashes on 2026-11-09
 
 **Severity: unknown (not reproduced).** Within about 20 minutes on the development host: one
@@ -74,6 +103,40 @@ count of writes to `blocks` and rollbacks is unchanged (qrdx/chain_index.py). Th
 the node's database is written only through its own connection; a snapshot is restored before
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
+
+## FIXED — Peers behind a Cloudflare tunnel were dialled at port 30303 (2026-12-08)
+
+A node bootstrapping from `https://test.qrdx.org` dialled `http://test.qrdx.org:30303/rpc`: the
+DHT gave a URL without a port 30303 and dialled every (host, port) over plain HTTP. A tunnel
+carries HTTPS on 443 and nothing else. `qrdx/endpoint.py` turns a URL into the (host, port) it
+is served on (443 for https, 80 for http) and back, everywhere a URL becomes an address. Signed
+RPC calls (the handshake runs over `/rpc`) carried no URL, so the node called never learned where
+the caller is reached: every signed call now gives it, signed (`x-denaro-url`). Behind a proxy
+every request came from the proxy, so all callers shared one rate limit and one peer-table
+address: `QRDX_TRUSTED_PROXIES` (the tunnel stack sets `private`) attributes them to
+`CF-Connecting-IP` / `X-Forwarded-For`, and the REST limiter no longer keys on an unverified
+`x-node-id`. `get_blocks` charged a page by its start height (a page near the tip of a
+5.6-million-block chain cost 56 hours of budget); it is charged by blocks served. Tests:
+`tests/test_peer_endpoints.py`.
+
+## FIXED — A validator's oracle went silent with nothing in its log (2026-12-08)
+
+The public testnet's oracle price was 20 hours old. The exchanges feed asked its sources one
+after another with 3 s timeouts, so a few that hang aged every price past its 30 s limit and the
+validator stopped voting; a refused vote and a feed with no answering source were logged at
+DEBUG. A round now asks every source at once, a source that refuses (403/418/429/451, 5xx) is
+left alone up to 5 minutes (or its Retry-After), both failures warn, and `/metrics` exports the
+feed (`qrdx_oracle_feed_age_seconds`, `qrdx_oracle_feed_source_up`; alert `OracleFeedStale`).
+While a market's oracle is stale its liquidity vault quotes nothing and it refuses new exposure:
+perps on a network whose validators cannot price are closed, by design.
+
+## FIXED — A fork nobody approved could change a parameter (2026-12-08)
+
+`ChainSpec.param_at` applied a fork's `params` from its height whether or not validators had
+approved the fork; `BLOCK_EXCHANGE_GAS_LIMIT` was read through it. `chain_spec.param_in_force`
+applies them only from an approved fork, as `is_active` does features, and is what consensus code
+reads. The governance periods now read through it too, so a fork can change them on a running
+network (docs/PROTOCOL_UPGRADES.md §4b).
 
 ## FIXED — A published snapshot of a network with proof trees could not be loaded
 

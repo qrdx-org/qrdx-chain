@@ -24,7 +24,7 @@ It governs seven things:
 | `freeze_master` | ends the genesis master controller's authority over the system wallets now |
 | `approve_fork` | authorises a fork scheduled in the chain spec to activate (docs/PROTOCOL_UPGRADES.md) |
 | `delist_market` | settles a perp market for good: `{market_id, price?}` — below |
-| `list_market` | lists a perp market the validators price, an off-chain asset by its symbol: `{base_token, max_leverage?, sz_decimals?}` (docs/HYPERLIQUID_PARITY.md 8). Never `QRDX` or an address: a perp on an on-chain token is a token perp, which anyone lists by the token's address (13) |
+| `list_market` | lists a perp market the validators price, an off-chain asset by its symbol: `{base_token, liquidity, liquidity_profit_share?, max_leverage?, sz_decimals?}` (docs/HYPERLIQUID_PARITY.md 8). `liquidity` (at least `PERP_MARKET_MIN_LIQUIDITY`, rule `perp_market_liquidity`) is the market's book at the proposer's cost: that much of the proposer's perps collateral goes into the market's liquidity vault when the listing executes; an execution the proposer cannot fund fails and may be retried within the window (docs/TRADING_FEATURES.md §14). Never `QRDX` or an address: a perp on an on-chain token is a token perp, which anyone lists by the token's address (13) |
 | `bridge_mint_pause` | pauses (`{paused: true}`) or resumes (`{paused: false}`) minting bridged deposits. Held deposits keep their attestations and mint once resumed, within their window; past it they are refunded (docs/BRIDGE.md "Guardrails") |
 | `declare_quantum_emergency` | triggers the Doomsday Protocol, `{reason}` (≤ 200 characters): ECDSA keys stop signing, the bridge stops (docs/QUANTUM_MIGRATION.md). For evidence the canaries do not show; a canary's proven spend needs no proposal. No proposal undoes it: recovery is a protocol upgrade |
 
@@ -60,8 +60,11 @@ within the execution window. Tests: `tests/test_delisting.py`.
 
 ## 2. Lifecycle and parameters
 
-All deadlines are block heights, never clock time. The parameters are chain-spec parameters,
-fixed at genesis.
+All deadlines are block heights, never clock time. The parameters are chain-spec parameters.
+The three periods (voting, timelock, execution window) can be changed on a running network by
+an approved fork (docs/PROTOCOL_UPGRADES.md §4b): a proposal takes the voting period in force at
+the block that opens it and the timelock and window in force at the block that passes it, and
+keeps those deadlines. The others are fixed at genesis.
 
 ```
 GOV_PROPOSE ─► voting ──(yes ≥ 2/3 of snapshot)──► passed ──(timelock ends)──► GOV_EXECUTE ─► executed
@@ -71,11 +74,11 @@ GOV_PROPOSE ─► voting ──(yes ≥ 2/3 of snapshot)──► passed ──
              rejected                      vetoed (locked ≥ threshold; refunded)
 ```
 
-| Parameter | Mainnet default | Integration testnet |
+| Parameter | Mainnet default (250 ms slots) | Integration testnet |
 |---|---|---|
-| `GOV_VOTING_PERIOD_BLOCKS` | 302,400 (7 days at 2 s) | 60 |
-| `GOV_TIMELOCK_BLOCKS` (the veto window) | 86,400 (2 days) | 8 |
-| `GOV_EXECUTION_WINDOW_BLOCKS` | 302,400 (7 days) | 200 |
+| `GOV_VOTING_PERIOD_BLOCKS` | 1,036,800 (3 days) | 60 |
+| `GOV_TIMELOCK_BLOCKS` (the veto window) | 691,200 (2 days) | 8 |
+| `GOV_EXECUTION_WINDOW_BLOCKS` | 2,419,200 (7 days) | 200 |
 | `GOV_APPROVAL_THRESHOLD_BPS` | 6,667 (2/3 of stake) | 6,667 |
 | `GOV_VETO_THRESHOLD_QRDX` | 1,000,000 (10% of genesis supply) | 500 |
 | `GOV_FORK_APPROVAL_LEAD_BLOCKS` | 256 (2 × the maximum reorg depth) | 5 |

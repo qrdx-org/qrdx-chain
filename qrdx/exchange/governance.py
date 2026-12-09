@@ -101,6 +101,15 @@ def _params():
     return constants
 
 
+def _period(name: str, height: int) -> int:
+    """A governance period (GOV_VOTING_PERIOD_BLOCKS, GOV_TIMELOCK_BLOCKS,
+    GOV_EXECUTION_WINDOW_BLOCKS) for a proposal made, or passing, at ``height``: a fork may
+    change it, and a proposal keeps the deadlines it was given."""
+    from .. import chain_spec
+
+    return int(chain_spec.param_in_force(name, height))
+
+
 def _amount(raw: Any) -> Decimal:
     """A positive QRDX amount with at most 18 decimal places (whole wei)."""
     try:
@@ -263,7 +272,6 @@ class Governance:
         height: int,
         committee: Optional[Dict[str, Decimal]],
     ) -> Proposal:
-        c = _params()
         proposer = sender.lower()
         if not committee or proposer not in committee:
             raise GovernanceError(
@@ -293,7 +301,7 @@ class Governance:
             params=body,
             memo=memo,
             created_at=height,
-            voting_ends=height + c.GOV_VOTING_PERIOD_BLOCKS,
+            voting_ends=height + _period("GOV_VOTING_PERIOD_BLOCKS", height),
             weights=weights,
             total_weight=total,
         )
@@ -380,6 +388,34 @@ class Governance:
                 if isinstance(sz, bool) or not isinstance(sz, int) or not -1 <= sz <= 6:
                     raise GovernanceError("sz_decimals is -1 to 6")
                 listing["sz_decimals"] = sz
+            from .. import chain_spec
+
+            floor = Decimal(int(_params().PERP_MARKET_MIN_LIQUIDITY))
+            wanted = params.get("liquidity") not in (None, "")
+            if chain_spec.is_active("perp_market_liquidity", height) and (wanted or floor > 0):
+                # The market's book, at the proposer's cost (docs/TRADING_FEATURES.md §14): its
+                # perps collateral into the market's liquidity vault when the listing executes
+                # (required where the network sets a minimum).
+                try:
+                    liquidity = _amount(params.get("liquidity"))
+                except ValueError:
+                    raise GovernanceError(
+                        f"list_market names its liquidity: at least {floor} of the "
+                        "proposer's perps collateral, for the market's book"
+                    ) from None
+                if liquidity < floor:
+                    raise GovernanceError(f"a market is listed with at least {floor} of liquidity")
+                listing["liquidity"] = _fmt(liquidity)
+                if params.get("liquidity_profit_share") not in (None, ""):
+                    try:
+                        share = Decimal(str(params["liquidity_profit_share"]))
+                    except (InvalidOperation, ValueError):
+                        raise GovernanceError("liquidity_profit_share is a fraction") from None
+                    from .clearinghouse import USER_VAULT_MAX_PROFIT_SHARE as most
+
+                    if not share.is_finite() or not ZERO <= share <= most:
+                        raise GovernanceError(f"liquidity_profit_share is 0 to {most}")
+                    listing["liquidity_profit_share"] = _fmt(share) if share else "0"
             return listing
         # approve_fork — recorded as given; deliberately NOT checked against this node's spec
         # (see the module docstring).
@@ -425,11 +461,10 @@ class Governance:
             p.no += p.weights[voter]
         threshold = _params().GOV_APPROVAL_THRESHOLD_BPS
         if p.yes * BPS >= p.total_weight * threshold:
-            c = _params()
             p.status = PASSED
             p.passed_at = height
-            p.timelock_ends = height + c.GOV_TIMELOCK_BLOCKS
-            p.execute_by = p.timelock_ends + c.GOV_EXECUTION_WINDOW_BLOCKS
+            p.timelock_ends = height + _period("GOV_TIMELOCK_BLOCKS", height)
+            p.execute_by = p.timelock_ends + _period("GOV_EXECUTION_WINDOW_BLOCKS", height)
         elif p.no * BPS > p.total_weight * (BPS - threshold):
             p.status = REJECTED  # approval is no longer reachable
             p.resolved_at = height

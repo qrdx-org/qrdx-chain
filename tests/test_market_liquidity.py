@@ -167,3 +167,115 @@ def test_quoting_rolls_back_exactly_and_replays_identically(m, seed):
     assert m.clearinghouse.canonical() == twin_state.canonical()
     m.clearinghouse.verify_commitment()
     assert m.clearinghouse.identity_gap() == 0
+
+
+# ── a book for a market listed without one (chain-spec feature perp_market_liquidity) ─────
+
+from qrdx import chain_spec as cs  # noqa: E402
+
+BTC = None  # the genesis-style market's id (set by the fixture: the network's quote)
+
+
+@pytest.fixture
+def listed(m):
+    """A validator-priced market listed as genesis lists one: no liquidity vault, no book."""
+    global BTC
+    market = m.clearinghouse.create_market("BTC", constants.PERP_QUOTE)
+    BTC = market.id
+    m.clearinghouse.set_oracle_price(BTC, D(30_000), now=T0)
+    return m
+
+
+def test_a_listed_market_without_a_book_gets_one_at_its_seeders_cost(listed):
+    m = listed
+    vault = CH.market_maker_address(BTC)
+    r = _tx(m, "lister", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "25000"})
+    assert r.success, r.error
+    assert r.data == {"market_id": BTC, "liquidity_vault": vault, "liquidity": "25000"}
+    ch = m.clearinghouse
+    assert ch.accounts["lister"].collateral == 1_000_000 - 25_000      # no listing fee
+    assert ch.user_vaults[vault].managed == BTC and ch.cross_equity(vault) == 25_000
+    assert ch.user_vaults[vault].leader == "lister"
+    _tick(m, T0 + 1)
+    book = ch.markets[BTC].book
+    assert len(book.get_bids(10)) == len(book.get_asks(10)) == CH.MARKET_MAKER_LEVELS
+    # By its id or its token's symbol in any case: the same market.
+    assert _listed(m, BTC) and _listed(m, "btc")
+
+
+def _listed(m, raw):
+    from qrdx.exchange.handlers.perps import _listed_market_to_seed
+
+    found = _listed_market_to_seed(m, raw)
+    return found is not None and found.id == BTC
+
+
+def test_a_market_has_one_vault_and_a_seed_has_a_floor(listed):
+    m = listed
+    r = _tx(m, "lister", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "9999"})
+    assert not r.success and "at least 10000" in r.error
+    assert CH.market_maker_address(BTC) not in m.clearinghouse.user_vaults
+    assert _tx(m, "lister", ExchangeOpType.CREATE_MARKET,
+               {"token": "BTC", "liquidity": "10000"}).success
+    r = _tx(m, "lp", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "10000"})
+    assert not r.success and "has its liquidity vault" in r.error
+    r = _tx(m, "taker", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "2000000"})
+    assert not r.success and m.clearinghouse.accounts["taker"].collateral == 1_000_000
+
+
+def test_a_settled_market_is_not_seeded(listed):
+    m = listed
+    m._delist_market(BTC, "30000")
+    r = _tx(m, "lister", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "20000"})
+    assert not r.success and "settled" in r.error
+
+
+def test_before_the_rule_naming_a_listed_market_is_refused_as_it_was(listed):
+    """Nodes that have not upgraded refuse it as no token: so does every node before the fork."""
+    m = listed
+    spec = cs.build_spec("qrdx-dev", 88888, {}, dev=True, features=[
+        f for f in cs.GENESIS_DEFAULT_FEATURES if f != "perp_market_liquidity"], forks=[
+        {"name": "books", "height": 50, "features": ["perp_market_liquidity"],
+         "approval": "none"}])
+    with cs.use_spec(spec):
+        r = _tx(m, "lister", ExchangeOpType.CREATE_MARKET, {"token": "BTC", "liquidity": "20000"})
+        assert not r.success and "no on-chain token" in r.error
+        assert CH.market_maker_address(BTC) not in m.clearinghouse.user_vaults
+        from qrdx.exchange.governance import Governance
+
+        listing = Governance()._check_action(
+            "list_market", {"base_token": "SOL", "liquidity": "20000"}, 49)
+        assert listing == {"base_token": "SOL"}                    # as it was: no liquidity
+        m.begin_block(50, float(T0 + 50))
+        assert _tx(m, "lister", ExchangeOpType.CREATE_MARKET,
+                   {"token": "BTC", "liquidity": "20000"}).success
+
+
+def test_governance_lists_a_market_with_the_proposers_liquidity(listed):
+    from qrdx.exchange.governance import Governance, GovernanceError
+
+    m = listed
+    gov = Governance()
+    with pytest.raises(GovernanceError, match="names its liquidity"):
+        gov._check_action("list_market", {"base_token": "SOL"}, 1)
+    with pytest.raises(GovernanceError, match="at least 10000"):
+        gov._check_action("list_market", {"base_token": "SOL", "liquidity": "500"}, 1)
+    listing = gov._check_action("list_market", {"base_token": "SOL", "liquidity": "20000",
+                                                "liquidity_profit_share": "0.2"}, 1)
+    assert listing["liquidity"] == "20000" and listing["liquidity_profit_share"] == "0.2"
+    # The proposer short of collateral: the execution fails (and may be retried).
+    m.clearinghouse.deposit("poor", D(100))
+    with pytest.raises(GovernanceError):
+        with undo_scope():
+            m._list_market(listing, "poor")
+    sol = m.clearinghouse.market_id("SOL", constants.PERP_QUOTE)
+    out = m._list_market(listing, "lister")
+    assert out == {"market_id": sol, "liquidity_vault": CH.market_maker_address(sol)}
+    v = m.clearinghouse.user_vaults[out["liquidity_vault"]]
+    assert v.leader == "lister" and v.managed == sol and v.profit_share == D("0.2")
+    assert m.clearinghouse.accounts["lister"].collateral == 1_000_000 - 20_000
+
+
+def undo_scope():
+    """An operation's all-or-nothing scope, as the manager runs every operation in."""
+    return undo.atomic()

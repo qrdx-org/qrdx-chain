@@ -46,6 +46,11 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
                                                   height N — a live protocol upgrade
       QRDX_LEGACY_STATE_ROOT=1                    sequential state roots (no
                                                   incremental_state_root)
+      QRDX_TESTNET_BOOKS_FORK_HEIGHT=N            perp_market_liquidity and a 60 s voting
+                                                  period switched on by a fork at height N
+                                                  (the public testnet's upgrade, rehearsed)
+      QRDX_TESTNET_PERP_COLLATERAL=QRDX           perps settle in QRDX (as the public
+                                                  testnet), not the scenario stablecoin
     """
     from qrdx import chain_spec as cs
 
@@ -79,7 +84,10 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
         # Perps settle in the testnet stablecoin and quote in USD, as production settles in the
         # bridged stablecoin. The token does not exist until S13 deploys it; its address is
         # fixed in advance by the issuer's first nonce.
-        "PERP_COLLATERAL_TOKEN": stablecoin_address(wallets),
+        "PERP_COLLATERAL_TOKEN": (
+            os.environ.get("QRDX_TESTNET_PERP_COLLATERAL", "").strip()
+            or stablecoin_address(wallets)
+        ),
         "PERP_QUOTE": "USD",
         # S13/S19 trade a validator-priced qBTC perp: a genesis market (a deployer can no longer
         # list one; governance or genesis does: docs/HYPERLIQUID_PARITY.md). No liquidity vault.
@@ -113,6 +121,12 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
     fork_height = os.environ.get("QRDX_TESTNET_RANDAO_FORK_HEIGHT", "").strip()
     if fork_height:
         forks.append({"name": "randao", "height": int(fork_height), "features": ["randao_selection"]})
+    books_height = os.environ.get("QRDX_TESTNET_BOOKS_FORK_HEIGHT", "").strip()
+    if books_height:
+        features = [f for f in features if f != "perp_market_liquidity"]
+        forks.append({"name": "books", "height": int(books_height),
+                      "features": ["perp_market_liquidity"],
+                      "params": {"GOV_VOTING_PERIOD_BLOCKS": blocks(60)}})
     elif os.environ.get("QRDX_ENFORCE_RANDAO", "").lower() in _TRUTHY:
         features.append("randao_selection")
     return cs.build_spec(NETWORK_NAME, CHAIN_ID, params, features=features, forks=forks)

@@ -310,8 +310,15 @@ No code change clears these; each needs a person or an outside party.
      4 of 7;
    * the lockbox deployed with `scripts/bridge/deploy_lockbox.py --verify-build`;
    * each validator on its own source-chain RPC;
-   * `BRIDGE_ASSETS` and `PERP_COLLATERAL_TOKEN` in the spec.
+   * `BRIDGE_ASSETS` and `PERP_COLLATERAL_TOKEN` in the spec. **Decide the settlement asset
+     first:** the clearinghouse counts one unit of collateral as one dollar, so settling the
+     USD markets in QRDX (the testnet's default) needs QRDX-quoted markets or a margin engine
+     that prices QRDX (docs/KNOWN_ISSUES.md, "Perps settled in QRDX count one QRDX as one
+     dollar"). It cannot change once the network runs.
 8. **The genesis ceremony and operator documentation:**
+   * who seeds the genesis perp markets' books at launch, and with how much (`CREATE_MARKET`
+     naming the market with `liquidity`; a genesis market starts without one —
+     docs/TRADING_FEATURES.md §14);
    * the validator runbook, including keys (B1 and B2);
    * upgrades;
    * incident response;

@@ -427,6 +427,74 @@ def test_a_dev_fork_may_skip_approval_but_a_real_one_may_not():
             {"name": "f", "height": 10, "features": ["randao_selection"], "approval": "none"}])
 
 
+# ── governance periods changed by a fork ───────────────────────────────────────────────
+
+THREE_DAYS = 3 * 345_600
+
+
+def _periods_spec(height=APPROVED_AT + 10_000):
+    return cs.build_spec("qrdx-gov-test", 4242, {"GOV_FORK_APPROVAL_LEAD_BLOCKS": LEAD}, forks=[
+        {"name": "gov3d", "height": height,
+         "features": [], "params": {"GOV_VOTING_PERIOD_BLOCKS": THREE_DAYS}}])
+
+
+def test_a_fork_changes_the_voting_period_only_once_approved_and_reached():
+    spec = _periods_spec()
+    H = spec.forks[0]["height"]
+    genesis = spec.params["GOV_VOTING_PERIOD_BLOCKS"]
+    c = Chain()
+    with cs.use_spec(spec):
+        # Scheduled, not approved: ChainSpec.param_at is the schedule, param_in_force the rule.
+        assert spec.param_at("GOV_VOTING_PERIOD_BLOCKS", H) == THREE_DAYS
+        assert cs.param_in_force("GOV_VOTING_PERIOD_BLOCKS", H) == genesis
+        _approve(c, spec, name="gov3d")
+        assert cs.param_in_force("GOV_VOTING_PERIOD_BLOCKS", H - 1) == genesis
+        assert cs.param_in_force("GOV_VOTING_PERIOD_BLOCKS", H) == THREE_DAYS
+
+        ok, before = c.propose(**_spend())                     # made before the fork
+        assert ok and before["voting_ends"] == c.height + genesis
+        c.height = H - 1
+        ok, after = c.propose(**_spend())                      # made in the fork's block
+        assert ok and after["voting_ends"] == H + THREE_DAYS
+        # The earlier proposal keeps the deadline it was given.
+        assert c.gov.proposals[before["proposal_id"]].voting_ends == before["voting_ends"]
+
+
+def test_a_late_approval_leaves_the_periods_alone():
+    spec = _periods_spec(height=APPROVED_AT + LEAD - 1)
+    c = Chain()
+    with cs.use_spec(spec):
+        _approve(c, spec, name="gov3d")
+        assert cs.param_in_force("GOV_VOTING_PERIOD_BLOCKS", 10 ** 7) == spec.params[
+            "GOV_VOTING_PERIOD_BLOCKS"]
+
+
+def test_a_fork_may_change_only_the_parameters_every_reader_takes_by_height():
+    with pytest.raises(cs.ChainSpecError, match="cannot change at a fork"):
+        cs.build_spec("qrdx-gov-test", 4242, {}, forks=[
+            {"name": "f", "height": 10, "features": [],
+             "params": {"GOV_APPROVAL_THRESHOLD_BPS": 5_001}}])
+    for name in ("GOV_VOTING_PERIOD_BLOCKS", "GOV_TIMELOCK_BLOCKS",
+                 "GOV_EXECUTION_WINDOW_BLOCKS", "BLOCK_EXCHANGE_GAS_LIMIT"):
+        assert cs.PARAMS[name].height_aware
+
+
+def test_an_unapproved_fork_does_not_change_the_block_gas_limit():
+    """block_limits read the schedule (param_at): a fork nobody approved changed the gas a
+    block may carry."""
+    from qrdx import block_limits
+
+    spec = cs.build_spec("qrdx-gov-test", 4242, {}, forks=[
+        {"name": "gas", "height": 100, "features": [],
+         "params": {"BLOCK_EXCHANGE_GAS_LIMIT": 2_000_000}}])
+    with cs.use_spec(spec):
+        assert block_limits.exchange_gas_limit_at(100) == spec.params["BLOCK_EXCHANGE_GAS_LIMIT"]
+
+
+def test_new_networks_vote_for_three_days():
+    assert cs.PARAMS["GOV_VOTING_PERIOD_BLOCKS"].default == THREE_DAYS
+
+
 # ── determinism ─────────────────────────────────────────────────────────────────────────
 
 def _script(c):

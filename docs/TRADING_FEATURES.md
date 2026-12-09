@@ -418,3 +418,19 @@ creator takes `liquidity_profit_share` (*default* 10 %) of others' gains. The va
 margined like anyone's and it can be liquidated like anyone. The inventory limit and the 10 %
 vault order band keep it from being drained quickly, but a market maker can lose money. Markets
 show their vault as `liquidity_vault`.
+
+**Every market gets a book at its creator's cost** (chain-spec rule `perp_market_liquidity`):
+
+- a **governance listing** (`list_market`) names its `liquidity`, at least
+  `PERP_MARKET_MIN_LIQUIDITY`; when it executes, that much of the proposer's perps collateral
+  becomes the new market's liquidity vault (the proposer is its leader, shares locked as above).
+  A proposer short of collateral fails the execution, which may be retried in the window;
+- a market **listed without a vault** (the genesis markets, `PERP_GENESIS_MARKETS`, and markets
+  listed by governance before the rule) gets one from anyone who seeds it: `CREATE_MARKET` with
+  `token` naming the listed market (its symbol, `BTC`, or its id) and `liquidity`, at least
+  `PERP_MARKET_MIN_LIQUIDITY`, of the sender's perps collateral. No listing fee: the market is
+  listed. A market has one vault; once it has, more liquidity joins it at NAV
+  (`qrdx-wallet perp create-market wallet.json BTC --liquidity 20000`).
+
+Before the rule, `CREATE_MARKET` naming a listed market fails as it always did (no such token),
+so blocks before the fork run the same on every release.

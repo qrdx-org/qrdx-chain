@@ -84,7 +84,7 @@ def exchange_gas_limit_at(height: Optional[int]) -> int:
     spec = chain_spec.active()
     name = "BLOCK_EXCHANGE_GAS_LIMIT"
     if height is not None:
-        return int(spec.param_at(name, max(0, int(height))))
+        return int(chain_spec.param_in_force(name, max(0, int(height)), spec))
     if _largest_exchange_gas[0] is not spec:  # (asked once a transaction: worked out once a spec)
         values = [spec.params[name]] + [
             f["params"][name] for f in spec.forks if name in f.get("params", {})

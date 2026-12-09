@@ -47,8 +47,9 @@ class GovernanceModule(RPCModule):
         authority, why = master_authority(height)
         return {
             "height": height,
+            # (as in force for a proposal made now: a fork may have changed the periods)
             "params": {
-                k: getattr(constants, k)
+                k: chain_spec.param_in_force(k, height)
                 for k in (
                     "GOV_VOTING_PERIOD_BLOCKS",
                     "GOV_TIMELOCK_BLOCKS",

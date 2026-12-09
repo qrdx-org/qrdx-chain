@@ -2,6 +2,13 @@
 Upgrade rehearsal — a scheduled protocol fork on a live multi-node testnet.
 
     python -m integration_tests.upgrade_rehearsal [--fork-height 40] [--past 30]
+    python -m integration_tests.upgrade_rehearsal --fork books --fork-height 1200
+
+``--fork books`` rehearses the public testnet's upgrade instead: ``perp_market_liquidity`` and a
+shorter governance voting period (a fork's ``params``), on 250 ms slots with perps settled in
+QRDX. Before the fork, naming a listed market in CREATE_MARKET fails as it always did; after it,
+the same transaction seeds the market's book (the protocol quotes it), a proposal gets the new
+voting period, and a governance listing opens its market with the proposer's liquidity.
 
 What it does (docs/PROTOCOL_UPGRADES.md §8):
 
@@ -72,6 +79,116 @@ def _log_count(log_dir, needle):
     return total
 
 
+async def _send(client, url, wallet, op, params):
+    """Sign ``op`` with ``wallet`` and submit it to ``url``: its receipt, or None."""
+    from qrdx.crypto.pq.dilithium import PQPrivateKey
+    from qrdx.exchange import ExchangeTransaction
+    from integration_tests.config import CHAIN_ID
+
+    key = PQPrivateKey.from_hex(wallet["private_key"], wallet["public_key"])
+    for _ in range(4):
+        nonce = int(await _rpc(client, url, "exchange_getNonce", [wallet["address"]]))
+        tx = ExchangeTransaction(chain_id=CHAIN_ID, op_type=op, sender=wallet["address"],
+                                 nonce=nonce, params=params, gas_limit=2_000_000,
+                                 gas_price=10 ** 9)
+        tx.public_key = key.public_key.to_bytes()
+        tx.signature = key.sign(tx.signing_bytes()).to_bytes()
+        tx_hash = await _rpc(client, url, "exchange_sendTransaction", [tx.to_dict()])
+        for _ in range(60):
+            rec = await _rpc(client, url, "exchange_getTransactionReceipt", [tx_hash])
+            if rec:
+                if not rec["success"] and "Invalid nonce" in (rec.get("error") or ""):
+                    break
+                return rec
+            await asyncio.sleep(1)
+    return None
+
+
+# The books fork's market: the integration testnet's genesis market (no liquidity vault).
+BOOKS_BASE = "qBTC"
+
+
+async def _books_before(client, urls, wallets, check):
+    """Before the fork: the oracle prices the market, a trader deposits collateral, and naming
+    the listed market in CREATE_MARKET fails as it always did."""
+    from qrdx.exchange import ExchangeOpType
+    from integration_tests.config import ORACLE_FEED_FILE
+
+    ORACLE_FEED_FILE.write_text(json.dumps({BOOKS_BASE: "30000", "BTC": "30000"}))
+    trader = wallets["Perp Trader"]
+    rec = await _send(client, urls[0], trader, ExchangeOpType.PERP_DEPOSIT, {"amount": "60000"})
+    check(bool(rec) and rec["success"], f"the trader deposits collateral ({rec and rec['error']})")
+    rec = await _send(client, urls[0], trader, ExchangeOpType.CREATE_MARKET,
+                      {"token": BOOKS_BASE, "liquidity": "20000"})
+    check(bool(rec) and not rec["success"] and "no on-chain token" in (rec.get("error") or ""),
+          f"before the fork, CREATE_MARKET naming {BOOKS_BASE} fails as before "
+          f"({rec and rec.get('error')})")
+    val0 = wallets["Validator 0"]
+    rec = await _send(client, urls[0], val0, ExchangeOpType.PERP_DEPOSIT, {"amount": "30000"})
+    check(bool(rec) and rec["success"], f"validator 0 deposits collateral ({rec and rec['error']})")
+
+
+async def _books_after(client, urls, upgraded, wallets, check):
+    """After the fork: the book is seeded and quoted, the voting period is the fork's, and a
+    governance listing opens its market with the proposer's liquidity."""
+    from qrdx.exchange import ExchangeOpType
+    from integration_tests.genesis_generator import testnet_chain_spec
+
+    spec_new = testnet_chain_spec(wallets)
+    voting = spec_new.forks[-1]["params"]["GOV_VOTING_PERIOD_BLOCKS"]
+    markets = await _rpc(client, urls[0], "perp_getMarkets") or []
+    mid = next((m["market_id"] if "market_id" in m else m.get("id") for m in markets
+                if m.get("base") == BOOKS_BASE), None)
+    trader = wallets["Perp Trader"]
+    rec = await _send(client, urls[0], trader, ExchangeOpType.CREATE_MARKET,
+                      {"token": BOOKS_BASE, "liquidity": "20000"})
+    check(bool(rec) and rec["success"] and rec["data"].get("liquidity_vault"),
+          f"after the fork, the same CREATE_MARKET seeds the {BOOKS_BASE} book "
+          f"({rec and (rec.get('error') or rec.get('data'))})")
+    book = {}
+    for _ in range(30):
+        book = await _rpc(client, upgraded[-1], "perp_getOrderBook", [mid or f"{BOOKS_BASE}-USD-PERP"])
+        if book and book.get("bids") and book.get("asks"):
+            break
+        await asyncio.sleep(1)
+    check(bool(book and book.get("bids") and book.get("asks")),
+          f"the protocol quotes the seeded book on every node "
+          f"({len((book or {}).get('bids') or [])} bids, {len((book or {}).get('asks') or [])} asks)")
+
+    status = await _rpc(client, urls[0], "governance_getStatus")
+    check(bool(status) and status["params"]["GOV_VOTING_PERIOD_BLOCKS"] == voting,
+          f"the voting period in force is the fork's ({status and status['params']})")
+    val0 = wallets["Validator 0"]
+    rec = await _send(client, urls[0], val0, ExchangeOpType.GOV_PROPOSE,
+                      {"action": "list_market", "base_token": "AVAX", "liquidity": "15000",
+                       "memo": "books rehearsal"})
+    check(bool(rec) and rec["success"], f"a listing is proposed with liquidity ({rec and rec['error']})")
+    if not (rec and rec["success"]):
+        return
+    pid = rec["data"]["proposal_id"]
+    proposal = await _rpc(client, urls[0], "governance_getProposal", [pid])
+    check(proposal["voting_ends"] - proposal["created_at"] == voting,
+          f"the proposal votes for the fork's period ({proposal['voting_ends'] - proposal['created_at']} blocks)")
+    for i in range(3):
+        rec = await _send(client, urls[i], wallets[f"Validator {i}"], ExchangeOpType.GOV_VOTE,
+                          {"proposal_id": pid, "support": True})
+        check(bool(rec) and rec["success"], f"validator {i} votes for the listing ({rec and rec['error']})")
+    proposal = await _rpc(client, urls[0], "governance_getProposal", [pid])
+    for _ in range(120):
+        st = await _rpc(client, urls[0], "governance_getStatus")
+        if st and proposal.get("timelock_ends") and st["height"] >= proposal["timelock_ends"]:
+            break
+        await asyncio.sleep(1)
+    rec = await _send(client, urls[0], val0, ExchangeOpType.GOV_EXECUTE, {"proposal_id": pid})
+    vault = ((rec or {}).get("data") or {}).get("liquidity_vault")
+    check(bool(rec) and rec["success"] and bool(vault),
+          f"the listing executes with the proposer's liquidity ({rec and (rec.get('error') or rec.get('data'))})")
+    for u in upgraded:
+        found = [m for m in (await _rpc(client, u, "perp_getMarkets") or []) if m.get("base") == "AVAX"]
+        check(bool(found) and found[0].get("liquidity_vault") == vault,
+              f"{u}: AVAX is listed with its vault")
+
+
 async def _approve_fork_on_chain(client, urls, wallets, fork, check) -> bool:
     """Validator 0 proposes approving ``fork`` (its exact definition, from the node's spec), all
     three validators vote yes (2/3 of three equal stakes needs all three), and once the timelock
@@ -123,10 +240,20 @@ async def _approve_fork_on_chain(client, urls, wallets, fork, check) -> bool:
     return bool(rec and rec["success"])
 
 
+FORKS = {
+    "randao": ("QRDX_TESTNET_RANDAO_FORK_HEIGHT", "randao_selection"),
+    "books": ("QRDX_TESTNET_BOOKS_FORK_HEIGHT", "perp_market_liquidity"),
+}
+
+
 async def main(args) -> int:
-    os.environ["QRDX_TESTNET_RANDAO_FORK_HEIGHT"] = str(args.fork_height)
-    os.environ.setdefault("QRDX_SLOT_DURATION_MS", "6000")
-    os.environ.setdefault("QRDX_SLOTS_PER_EPOCH", "4")
+    env, feature = FORKS[args.fork]
+    os.environ[env] = str(args.fork_height)
+    if args.fork == "randao":
+        os.environ.setdefault("QRDX_SLOT_DURATION_MS", "6000")
+        os.environ.setdefault("QRDX_SLOTS_PER_EPOCH", "4")
+    else:
+        os.environ.setdefault("QRDX_TESTNET_PERP_COLLATERAL", "QRDX")
 
     from integration_tests.config import CONFIGS_DIR, GENESIS_FILE, TESTNET_DIR
     from integration_tests.orchestrator import TestnetOrchestrator
@@ -155,8 +282,8 @@ async def main(args) -> int:
         lines = [l for l in open(env_path).read().splitlines() if not l.startswith("QRDX_GENESIS_FILE=")]
         lines.append(f"QRDX_GENESIS_FILE={stale_genesis}")
         open(env_path, "w").write("\n".join(lines) + "\n")
-        logger.info("Fork 'randao' at height %d; node %d runs the stale spec (%s)",
-                    H, stale.node_id, stale_genesis.name)
+        logger.info("Fork %r at height %d; node %d runs the stale spec (%s)",
+                    args.fork, H, stale.node_id, stale_genesis.name)
 
         await orch.start_all_nodes()
         if not await orch.wait_network_ready():
@@ -181,7 +308,10 @@ async def main(args) -> int:
             wallets = {}
             for i in range(3):
                 wallets[f"Validator {i}"] = json.load(open(WALLETS_DIR / f"validator_{i}.json"))
-            await _approve_fork_on_chain(client, urls, wallets, "randao", check)
+            if args.fork == "books":
+                wallets["Perp Trader"] = json.load(open(WALLETS_DIR / "perp_trader.json"))
+                await _books_before(client, urls, wallets, check)
+            await _approve_fork_on_chain(client, urls, wallets, args.fork, check)
             upgraded_reports = [await _get(client, u, "/chain_spec") for u in upgraded]
             check(all(r and r["forks"][0]["approval"]["approved"] for r in upgraded_reports),
                   "every upgraded node sees the fork approved")
@@ -202,7 +332,7 @@ async def main(args) -> int:
             check(min(heads) >= target, f"the upgraded chain advanced past the fork to {target}")
 
             after = [await _get(client, u, "/chain_spec") for u in upgraded]
-            check(all(a and a["forks"][0]["status"] == "active" and "randao_selection"
+            check(all(a and a["forks"][0]["status"] == "active" and feature
                       in a["active_features"] for a in after),
                   "every upgraded node reports the fork active")
             check(len({a["fork_id"]["hash"] for a in after if a}) == 1 and
@@ -220,6 +350,9 @@ async def main(args) -> int:
                     agree = False
                     logger.info("    height %d: %s", h, hashes)
             check(agree, f"upgraded nodes agree on every block hash from {H - 3} to {min(heads)}")
+
+            if args.fork == "books":
+                await _books_after(client, urls, upgraded, wallets, check)
 
             stale_report = await _get(client, stale_url, "/chain_spec")
             stale_head = stale_report["head"] if stale_report else -1
@@ -247,6 +380,7 @@ async def main(args) -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--fork", choices=sorted(FORKS), default="randao")
     parser.add_argument("--fork-height", type=int, default=50)
     parser.add_argument("--past", type=int, default=30, help="blocks to run beyond the fork")
     parser.add_argument("--timeout", type=float, default=900.0, help="seconds to wait for the chain")

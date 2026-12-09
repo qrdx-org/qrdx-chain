@@ -82,15 +82,16 @@ def test_their_bases_are_reserved_tickers(genesis_markets):
 
 
 def test_no_operation_sets_a_price_but_the_validators_vote(genesis_markets):
-    """Neither CREATE_MARKET (a token's perp only) nor any retired operation (UPDATE_ORACLE, the
-    deployer markets') can name a validator-priced market's price."""
+    """Neither CREATE_MARKET (a token's perp, or a listed market's book) nor any retired
+    operation (UPDATE_ORACLE, the deployer markets') can name a validator-priced market's
+    price."""
     mgr = ExchangeStateManager()
     _block(mgr, 1)
     mgr.set_available_balance(ALICE, D(1_000_000))
     r = mgr.process_transaction(ExchangeTransaction(
-        op_type=Op.CREATE_MARKET, sender=ALICE, nonce=0, params={"token": "BTC"},
-        gas_limit=10 ** 6))
-    assert not r.success and "no on-chain token" in r.error
+        op_type=Op.CREATE_MARKET, sender=ALICE, nonce=0,
+        params={"token": "BTC", "price": "1"}, gas_limit=10 ** 6))
+    assert not r.success and "seeds its book" in r.error
     for retired in (11, 79, 80, 81, 82):
         with pytest.raises(ValueError):
             ExchangeTransaction.from_dict({"op_type": retired, "sender": ALICE, "nonce": 0,

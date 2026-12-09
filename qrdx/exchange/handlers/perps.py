@@ -39,6 +39,7 @@ from .common import (
 )
 
 if TYPE_CHECKING:
+    from ..clearinghouse import Market
     from ..state_manager import ExchangeStateManager
 
 
@@ -63,6 +64,9 @@ def _op_create_market(self: ExchangeStateManager, tx: ExchangeTransaction) -> Ex
     from ..clearinghouse import USER_VAULT_DEFAULT_PROFIT_SHARE, market_maker_address
 
     p = tx.params
+    listed = _listed_market_to_seed(self, str(p.get("token", "")))
+    if listed is not None:
+        return _seed_market(self, tx, listed)
     try:
         liquidity = Decimal(str(p.get("liquidity", "0")))
         if not liquidity.is_finite() or liquidity < 0:
@@ -138,6 +142,80 @@ def _op_create_market(self: ExchangeStateManager, tx: ExchangeTransaction) -> Ex
         data["listing_fee"] = str(fee)
     return ExchangeExecResult(
         success=True, gas_used=EXCHANGE_GAS_COSTS[ExchangeOpType.CREATE_MARKET], data=data
+    )
+
+
+def _listed_market_to_seed(self: ExchangeStateManager, raw: str) -> Optional[Market]:
+    """The listed market a CREATE_MARKET names, under perp_market_liquidity: by its id, its
+    base's symbol (BTC → BTC-USD-PERP) or its token's address. None when it names none (or
+    before the rule): the transaction lists a token perp, as it always did — and naming a
+    listed market was refused as no token, or as a perp that exists."""
+    from ... import chain_spec, constants
+
+    raw = raw.strip()
+    if not raw or not chain_spec.is_active("perp_market_liquidity", self._current_block_height):
+        return None
+    markets = self.clearinghouse.markets
+    for mid in (raw, Clearinghouse.market_id(raw, constants.PERP_QUOTE)):
+        if mid in markets:
+            return markets[mid]
+    if raw.upper() != raw:
+        mid = Clearinghouse.market_id(raw.upper(), constants.PERP_QUOTE)
+        if mid in markets:
+            return markets[mid]
+    token = self.tokens.get(raw)
+    if token is not None:
+        mid = Clearinghouse.market_id(token.address, constants.PERP_QUOTE)
+        if mid in markets:
+            return markets[mid]
+    return None
+
+
+def _seed_market(self: ExchangeStateManager, tx: ExchangeTransaction, m: Market):
+    """A listed market without a book of its own gets one at the sender's cost: ``liquidity``
+    (at least PERP_MARKET_MIN_LIQUIDITY) of the sender's perps collateral into the market's
+    liquidity vault, which the protocol quotes on its book, the sender's shares locked for
+    PERP_MARKET_LIQUIDITY_LOCKUP_SECONDS. A market has one vault: once it has, more liquidity
+    joins it at NAV (USER_VAULT_DEPOSIT). No listing fee: the market is listed."""
+    from ... import constants
+    from ..clearinghouse import USER_VAULT_DEFAULT_PROFIT_SHARE, market_maker_address
+
+    p = tx.params
+    vault = market_maker_address(m.id)
+    try:
+        liquidity = Decimal(str(p.get("liquidity", "0")))
+        if not liquidity.is_finite() or liquidity <= 0:
+            raise ValueError(
+                f"{p.get('token')} already has its perp, {m.id}: CREATE_MARKET naming it seeds "
+                "its book, with its liquidity"
+            )
+        if m.settled_price > 0:
+            raise ValueError(f"{m.id} is settled (delisted)")
+        if vault in self.clearinghouse.user_vaults:
+            raise ValueError(
+                f"{m.id} has its liquidity vault, {vault}: add to it with USER_VAULT_DEPOSIT"
+            )
+        if liquidity < constants.PERP_MARKET_MIN_LIQUIDITY:
+            raise ValueError(
+                f"a market's liquidity vault starts with at least "
+                f"{constants.PERP_MARKET_MIN_LIQUIDITY} (perps collateral)"
+            )
+        self.clearinghouse.create_user_vault(
+            tx.sender,
+            vault,
+            f"{m.id} liquidity",
+            liquidity,
+            Decimal(str(p.get("liquidity_profit_share", USER_VAULT_DEFAULT_PROFIT_SHARE))),
+            self._block_clock(),
+            managed=m.id,
+            lockup=constants.PERP_MARKET_LIQUIDITY_LOCKUP_SECONDS,
+        )
+    except (ClearinghouseError, ValueError, ArithmeticError) as e:
+        return ExchangeExecResult(success=False, error=str(e))
+    return ExchangeExecResult(
+        success=True,
+        gas_used=EXCHANGE_GAS_COSTS[ExchangeOpType.CREATE_MARKET],
+        data={"market_id": m.id, "liquidity_vault": vault, "liquidity": str(liquidity)},
     )
 
 
@@ -553,11 +631,17 @@ def _op_ticker_claim(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exc
     )
 
 
-def _list_market(self: ExchangeStateManager, listing: Dict[str, Any]) -> Dict[str, Any]:
+def _list_market(
+    self: ExchangeStateManager, listing: Dict[str, Any], proposer: str = ""
+) -> Dict[str, Any]:
     """A passed ``list_market``: a market the validators price (an off-chain asset, by its
-    symbol), with the settings the proposal named. A refusal (the market exists, a setting
-    out of bounds) fails the execution."""
+    symbol), with the settings the proposal named — and, proposed under
+    perp_market_liquidity, its book: the named ``liquidity`` of the proposer's perps
+    collateral into the market's liquidity vault. A refusal (the market exists, a setting
+    out of bounds, the proposer short of collateral) fails the execution, which may be
+    retried within the proposal's execution window."""
     from ... import constants
+    from ..clearinghouse import USER_VAULT_DEFAULT_PROFIT_SHARE, market_maker_address
 
     try:
         m = self.clearinghouse.create_market(
@@ -566,9 +650,25 @@ def _list_market(self: ExchangeStateManager, listing: Dict[str, Any]) -> Dict[st
             max_leverage=Decimal(str(listing.get("max_leverage", "20"))),
             sz_decimals=int(listing.get("sz_decimals", constants.PERP_DEFAULT_SZ_DECIMALS)),
         )
+        out: Dict[str, Any] = {"market_id": m.id}
+        if listing.get("liquidity") is not None:
+            vault = market_maker_address(m.id)
+            self.clearinghouse.create_user_vault(
+                proposer,
+                vault,
+                f"{m.id} liquidity",
+                Decimal(str(listing["liquidity"])),
+                Decimal(
+                    str(listing.get("liquidity_profit_share", USER_VAULT_DEFAULT_PROFIT_SHARE))
+                ),
+                self._block_clock(),
+                managed=m.id,
+                lockup=constants.PERP_MARKET_LIQUIDITY_LOCKUP_SECONDS,
+            )
+            out["liquidity_vault"] = vault
     except (ClearinghouseError, ValueError, ArithmeticError) as e:
         raise GovernanceError(str(e)) from None
-    return {"market_id": m.id}
+    return out
 
 
 @_pinned

@@ -340,12 +340,18 @@ PARAMS: Dict[str, Param] = {
     ),
     # On-chain governance (qrdx/exchange/governance.py, docs/GOVERNANCE.md). Block counts, not
     # wall time: every node judges a deadline by the height of the block being applied.
-    # At 250 ms slots (345,600 blocks a day): 7 days of voting, a 2-day timelock (the holders'
-    # veto window), 7 days to execute a passed proposal.
-    "GOV_VOTING_PERIOD_BLOCKS": Param("int", 2_419_200, "QRDX_GOV_VOTING_PERIOD_BLOCKS", minimum=1),
-    "GOV_TIMELOCK_BLOCKS": Param("int", 691_200, "QRDX_GOV_TIMELOCK_BLOCKS", minimum=1),
+    # At 250 ms slots (345,600 blocks a day): 3 days of voting, a 2-day timelock (the holders'
+    # veto window), 7 days to execute a passed proposal. A fork may change the three (read at
+    # the height a proposal is made or passes, through ``param_in_force``): a proposal keeps
+    # the deadlines it was given.
+    "GOV_VOTING_PERIOD_BLOCKS": Param(
+        "int", 1_036_800, "QRDX_GOV_VOTING_PERIOD_BLOCKS", minimum=1, height_aware=True
+    ),
+    "GOV_TIMELOCK_BLOCKS": Param(
+        "int", 691_200, "QRDX_GOV_TIMELOCK_BLOCKS", minimum=1, height_aware=True
+    ),
     "GOV_EXECUTION_WINDOW_BLOCKS": Param(
-        "int", 2_419_200, "QRDX_GOV_EXECUTION_WINDOW_BLOCKS", minimum=1
+        "int", 2_419_200, "QRDX_GOV_EXECUTION_WINDOW_BLOCKS", minimum=1, height_aware=True
     ),
     # Share of the validator committee's stake (basis points) a proposal needs: 2/3, as finality.
     "GOV_APPROVAL_THRESHOLD_BPS": Param(
@@ -466,6 +472,14 @@ FEATURES: Dict[str, str] = {
         "and the parent's contents alone (qrdx/post_state.py). In force only with "
         "deferred_execution and exchange_inclusion."
     ),
+    "perp_market_liquidity": (
+        "A perp market's book is made at its creator's cost (docs/TRADING_FEATURES.md §14). "
+        "CREATE_MARKET naming a market that is listed without a liquidity vault (a genesis "
+        "market, or one listed by governance before this rule) seeds its vault from the "
+        "sender's perps collateral; a governance list_market names the liquidity, at least "
+        "PERP_MARKET_MIN_LIQUIDITY, that the proposer's collateral puts in the new market's "
+        "vault when it executes. The protocol quotes the vault on the book."
+    ),
 }
 
 # The rules a network created by this release has from genesis unless its spec says otherwise
@@ -482,6 +496,7 @@ GENESIS_DEFAULT_FEATURES: Tuple[str, ...] = (
     "deferred_execution",
     "binary_exchange_txs",
     "two_block_deferral",
+    "perp_market_liquidity",
 )
 
 
@@ -1415,6 +1430,26 @@ def is_active(feature: str, height: int) -> bool:
         return True
     fork = spec.fork_of(feature)
     return fork is not None and fork_approval(spec, fork)["approved"]
+
+
+def param_in_force(name: str, height: int, spec: Optional[ChainSpec] = None) -> Any:
+    """A parameter's value for the block at ``height``: its genesis value, as changed by every
+    fork reached by ``height`` that was approved on chain in time (as ``is_active`` judges a
+    fork's features). ``ChainSpec.param_at`` is the schedule alone: a fork no validator approved
+    changed a parameter through it. Pass the height of the block being applied."""
+    spec = spec or active()
+    if name not in PARAMS:
+        raise KeyError(f"unknown parameter {name!r}")
+    if not PARAMS[name].height_aware:
+        return copy.deepcopy(spec.params[name])
+    h = spec._check_height(height)
+    value = spec._data["params"][name]
+    for f in spec._data["forks"]:
+        if f["height"] > h:
+            break
+        if name in f.get("params", {}) and fork_approval(spec, f)["approved"]:
+            value = f["params"][name]
+    return copy.deepcopy(value)
 
 
 def active_features(height: int, spec: Optional[ChainSpec] = None) -> List[str]:
