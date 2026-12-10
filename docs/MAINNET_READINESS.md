@@ -646,6 +646,9 @@ running the launch path itself:
 | 7 | The perps settlement asset (one collateral unit is counted as one dollar): **USD**, decided 2026-12-10 | **done**: mainnet settles in USDC bridged from Ethereum (`ceremony init` writes it, with mint limits to review); no new real network settles in QRDX; a running one switches by a fork that burns the QRDX backing and issues the USD token in its place (docs/PERPS_CLEARINGHOUSE.md §8b). Live: `upgrade_rehearsal.py --fork usd` passes |
 | 7 | The public testnet's restarts: the node now says how each run ended (clean, exception, native crash, or killed — with its memory against the container's limit), on `/healthz` and `/metrics` | **done**; the testnet's next restart on this release names its cause |
 | 7 | The first release's notes and version (3.1.0); chain registry entries for 762 and 7620 (`release/chain-registry/`) | **done**; tagging needs the maintainer keys, the registry pull request is yours |
+| 7 | Creating things costs gas only (decided 2026-12-10): no pool stake, no perp listing fee | **done** (docs/TOKENOMICS.md; a pool's stake is optional; capital in the market, not a fee, bounds token perp listings). Names (tickers, QNS) keep their prices |
+| 7 | A new public testnet settling in USD from its first block (the user regenesises rather than forks) | **done**: `QRDX_PERP_COLLATERAL_ISSUER` names the token a fresh issuer's first deploy makes (docs/RUNBOOK.md, "A new public testnet"; tests/test_genesis_init_usd.py) |
+| 7 | Whitepaper v3.5: node 3.1.0 as built (USD settlement, gas-only creation, two-block deferral, slashing by signing roots, signed seeds, MDBX) | **done** (QRDX-Whitepaper-v3.5.md) |
 | 7 | Mainnet's seeds and DNS seed operators (servers to run), the release's genesis pin (`PINNED_NETWORKS`, printed by `ceremony build` — mainnet's genesis does not exist before the ceremony) | **yours**, at launch |
 
 Not in this plan, and why:

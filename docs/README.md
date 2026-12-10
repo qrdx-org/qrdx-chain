@@ -7,8 +7,8 @@ are kept in [archive/](archive/) for their history; none of them describes the c
 
 ## The protocol
 
-- [QRDX-Whitepaper-v3.4.md](../QRDX-Whitepaper-v3.4.md): the protocol as built in node 3.0.0, what changed
-  since v3.2, and the roadmap. (v3.2 and v2.3 are superseded.)
+- [QRDX-Whitepaper-v3.5.md](../QRDX-Whitepaper-v3.5.md): the protocol as built in node 3.1.0, what changed
+  since v3.4 and v3.2, and the roadmap. (v3.4, v3.2 and v2.3 are superseded.)
 - [PQ_SMART_ACCOUNTS.md](PQ_SMART_ACCOUNTS.md): contract accounts owned by ML-DSA-65 keys,
   predeployed at genesis, and the TypeScript SDK ([sdk/typescript](../sdk/typescript/README.md)).
 - [QUANTUM_MIGRATION.md](QUANTUM_MIGRATION.md): binding an ECDSA account's post-quantum

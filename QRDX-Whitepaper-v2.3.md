@@ -1,6 +1,6 @@
 # QRDX Protocol Whitepaper v2.3
 
-> **Superseded by [QRDX-Whitepaper-v3.4.md](QRDX-Whitepaper-v3.4.md)** (October 2026), which describes the
+> **Superseded by [QRDX-Whitepaper-v3.5.md](QRDX-Whitepaper-v3.5.md)** (December 2026), which describes the
 > protocol as built and lists what this version described but is not built (its §12).
 
 

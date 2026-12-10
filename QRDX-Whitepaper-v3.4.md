@@ -1,5 +1,8 @@
 # QRDX Protocol Whitepaper v3.4
 
+> **Superseded by [QRDX-Whitepaper-v3.5.md](QRDX-Whitepaper-v3.5.md)** (December 2026), which describes
+> node 3.1.0 and lists what changed since this version (its §12.1).
+
 <div align="center">
   <img src="logo.png" alt="QRDX Logo" width="200"/>
 </div>
