@@ -202,6 +202,7 @@ Always enabled, on every node.
 | `perp_getAccount` | `address` |
 | `perp_getOpenOrders` | `address` |
 | `perp_getVault` | — |
+| `perp_getSettlement` | — : what perps settle in (`token`, `symbol`, `quote`), the holder and its `backing`, and a fork's `pending` switch (docs/PERPS_CLEARINGHOUSE.md §8b) |
 | `perp_getTrades` | `market_id`, `limit` = 50 |
 | `perp_getEvents` | `market_id`, `address`, `types`, `since`, `limit` (all optional) |
 

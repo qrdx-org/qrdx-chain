@@ -207,7 +207,13 @@ PARAMS: Dict[str, Param] = {
         "int", 4 * 24 * 3600, "QRDX_PERP_VAULT_LOCKUP_SECONDS", minimum=0
     ),
     "PERP_VAULT_SEEDERS": Param("list", [], "QRDX_PERP_VAULT_SEEDERS"),
-    "PERP_COLLATERAL_TOKEN": Param("str", "", "QRDX_PERP_COLLATERAL_TOKEN"),
+    # What perps settle in: a USD stablecoin's token address (mainnet: USDC bridged from
+    # Ethereum, MAINNET_SETTLEMENT_PARAMS), "" for none (deposits refused), or "QRDX" — dev
+    # networks, and the public testnet until it switches. A fork may switch it once, from
+    # "QRDX" or none to a token that is not bridged (``_check_settlement_switch``): the QRDX
+    # backing margin is burned and as much of the token issued in its place
+    # (docs/PERPS_CLEARINGHOUSE.md, "Settling in USD").
+    "PERP_COLLATERAL_TOKEN": Param("str", "", "QRDX_PERP_COLLATERAL_TOKEN", height_aware=True),
     # Tokens accepted as perps margin beside the settlement token (portfolio margin,
     # docs/TRADING_FEATURES.md): TOKEN:MARKET_ID:HAIRCUT — valued at that perp market's oracle
     # price less the haircut (0.2 = counted at 80 %). Empty: none.
@@ -579,6 +585,106 @@ NETWORK_DNS_SEEDS: Dict[str, Tuple[Tuple[str, str], ...]] = {
 
 BRIDGE_MIN_REAL_WINDOW = 24 * 3600  # BRIDGE_DEPOSIT_WINDOW's floor outside dev networks
 
+
+def bridge_token_address(chain: int, source_token: str) -> str:
+    """The QRDX token address of ``source_token`` bridged from ``chain`` — the derivation of
+    qrdx/exchange/bridge.py ``token_address`` (repeated: this module loads before the
+    exchange; tests/test_usd_settlement.py holds the two equal)."""
+    seed = f"bridge:{int(chain)}:{source_token.lower()}".encode()
+    return "0x" + hashlib.blake2b(seed, digest_size=20).hexdigest()
+
+
+def bridged_tokens(assets: Sequence[str]) -> Dict[str, str]:
+    """BRIDGE_ASSETS entries (SYMBOL:CHAIN_ID:SOURCE_TOKEN:DECIMALS) as token address ->
+    symbol. An entry that does not parse is skipped (the bridge refuses it on its own)."""
+    out: Dict[str, str] = {}
+    for entry in assets:
+        parts = [p.strip() for p in str(entry).split(":")]
+        if len(parts) == 4 and parts[1].isdigit() and re.fullmatch(r"0x[0-9a-fA-F]{40}", parts[2]):
+            out[bridge_token_address(int(parts[1]), parts[2])] = parts[0]
+    return out
+
+
+# USDC on Ethereum, and mainnet's settlement as `ceremony init` writes it: perps settle in USDC
+# bridged from Ethereum (docs/BRIDGE.md), which the bridge mints at most 250,000 of a day and
+# 5,000,000 in all until governance or a fork raises the limits — a launch decision the
+# ceremony's coordinator reviews (docs/GENESIS_CEREMONY.md).
+USDC_ETHEREUM = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+MAINNET_SETTLEMENT_PARAMS: Dict[str, Any] = {
+    "BRIDGE_ASSETS": [f"USDC:1:{USDC_ETHEREUM}:6"],
+    "BRIDGE_MINT_LIMITS": ["USDC:250000:5000000"],
+    "PERP_COLLATERAL_TOKEN": bridge_token_address(1, USDC_ETHEREUM),
+}
+_TOKEN_ADDRESS_RE = re.compile(r"^0x[0-9a-f]{40}$")
+
+
+def _settles_in_qrdx(value: Any) -> bool:
+    return str(value).strip().upper() == "QRDX"
+
+
+def _check_settlement_switch(params: Mapping[str, Any], forks: Sequence[Mapping[str, Any]]) -> None:
+    """A fork that changes PERP_COLLATERAL_TOKEN switches perps from QRDX (or from none) to a
+    USD token, once. The switch re-denominates the margin: the QRDX the clearinghouse holds is
+    burned and as much of the token issued to it — so the token may not be a bridged one (an
+    issue the lockbox does not back), and a network settling in a token keeps it (moving margin
+    from one token to another would need the first one's holders paid out)."""
+    current = params["PERP_COLLATERAL_TOKEN"]
+    bridged = bridged_tokens(params["BRIDGE_ASSETS"])
+    for f in forks:
+        if "PERP_COLLATERAL_TOKEN" not in f.get("params", {}):
+            continue
+        where = f"chain spec fork {f['name']!r}"
+        new = f["params"]["PERP_COLLATERAL_TOKEN"]
+        if not _TOKEN_ADDRESS_RE.match(new):
+            raise ChainSpecError(
+                f"{where}: PERP_COLLATERAL_TOKEN switches to a token, by its address (0x and 40 "
+                f"lower-case hex digits), got {new!r}"
+            )
+        if current and not _settles_in_qrdx(current):
+            raise ChainSpecError(
+                f"{where}: perps already settle in the token {current}; a fork switches them "
+                f"only from QRDX (or from none)"
+            )
+        if new in bridged:
+            raise ChainSpecError(
+                f"{where}: {new} is the bridged {bridged[new]}: the switch issues the token to "
+                f"back the margin, which the lockbox would not hold"
+            )
+        current = new
+
+
+def settlement_problem(spec: "ChainSpec") -> Optional[str]:
+    """Why a new genesis of a real network may not settle perps as its spec says (None: it
+    may). Perps settle in a USD stablecoin: a dollar position's profit paid in that many QRDX
+    is no settlement (docs/KNOWN_ISSUES.md). Mainnet's is a bridged stablecoin the bridge may
+    mint. A dev network may settle in anything. Checked by genesis tooling (the ceremony,
+    docker/genesis-init.py), not on load: a running network's genesis stays as it was."""
+    if spec.dev:
+        return None
+    token = spec.params["PERP_COLLATERAL_TOKEN"]
+    if _settles_in_qrdx(token):
+        return (
+            "perps settle in a USD stablecoin, not QRDX: set PERP_COLLATERAL_TOKEN to its token "
+            "address (or leave it empty and switch to one by a fork)"
+        )
+    if spec.network != MAINNET_NETWORK_NAME:
+        return None
+    bridged = bridged_tokens(spec.params["BRIDGE_ASSETS"])
+    symbol = bridged.get(str(token).lower())
+    if symbol is None:
+        return (
+            "mainnet's perps settle in a stablecoin the bridge carries: PERP_COLLATERAL_TOKEN "
+            "must be a BRIDGE_ASSETS token's address (ceremony init writes USDC from Ethereum)"
+        )
+    limited = {str(e).split(":")[0].strip() for e in spec.params["BRIDGE_MINT_LIMITS"]}
+    if symbol not in limited:
+        return (
+            f"BRIDGE_MINT_LIMITS has no entry for {symbol}: on a real network the bridge mints "
+            f"none of an asset without one, so perps could never be funded"
+        )
+    return None
+
+
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _NETWORK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SPEC_KEYS = {"format", "network", "chain_id", "dev", "params", "features", "forks"}
@@ -831,6 +937,7 @@ class ChainSpec:
             if approval != "validators":
                 entry["approval"] = approval
             clean_forks.append(entry)
+        _check_settlement_switch(clean_params, clean_forks)
 
         checkpoints = raw.get("checkpoints", [])
         if not isinstance(checkpoints, list):

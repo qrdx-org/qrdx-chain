@@ -1211,6 +1211,42 @@ def controlled(mgr, address: str) -> Dict[str, Any]:
     return out
 
 
+def settlement(mgr) -> Dict[str, Any]:
+    """What perps settle in (``token``: an address, "QRDX", or None for none) and in what unit
+    they are quoted, with the switch a fork scheduled, if one has not run yet: ``pending`` names
+    the token from the height it applies at; it runs at the end of the first block from then on
+    in which the token exists (docs/PERPS_CLEARINGHOUSE.md, "Settling in USD")."""
+    from .. import chain_spec, constants
+
+    current = mgr.perp_collateral_token()
+    t = mgr.tokens.peek(current) if current and current.upper() != "QRDX" else None
+    out: Dict[str, Any] = {
+        "token": current or None,
+        "symbol": "QRDX" if current.upper() == "QRDX" else (t.symbol if t is not None else None),
+        "quote": constants.PERP_QUOTE,
+        "holder": mgr.perps_holder_address(),
+        "backing": str(mgr.clearinghouse.holder_balance),
+        "switched": bool(mgr.clearinghouse.settlement_token),
+        "pending": None,
+    }
+    spec = chain_spec.active()
+    for f in spec.forks:
+        target = f.get("params", {}).get("PERP_COLLATERAL_TOKEN")
+        if target is None or str(target).lower() == current.lower():
+            continue
+        approval = chain_spec.fork_approval(spec, f)
+        pending = mgr.tokens.peek(target)
+        out["pending"] = {
+            "token": target,
+            "fork": f["name"],
+            "height": f["height"],
+            "approved": bool(approval.get("approved")),
+            "token_exists": pending is not None,
+            "symbol": pending.symbol if pending is not None else None,
+        }
+    return out
+
+
 def protocol_addresses(mgr) -> Dict[str, Any]:
     """Every address the protocol holds balances at (docs/CONSENSUS_ROADMAP.md A)."""
     from .. import constants

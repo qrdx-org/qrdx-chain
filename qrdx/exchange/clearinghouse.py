@@ -595,6 +595,32 @@ class Market:
 _MARKET_FIELDS = tuple(
     f.name for f in dataclasses.fields(Market) if f.name not in ("book", "orders", "triggers")
 )
+# A market's price state — in its quote, which for a token perp is the settlement asset: what
+# ``reprice`` clears when that asset changes (its funding clock and settings stay).
+_PRICE_STATE_FIELDS = (
+    "oracle_price",
+    "oracle_time",
+    "mark_price",
+    "last_trade_price",
+    "premium_num",
+    "premium_den",
+    "book_num",
+    "book_den",
+    "ema_time",
+    "premium_sum",
+    "premium_time",
+    "funding_rate",
+    "external_price",
+    "external_time",
+    "mm_time",
+    "mm_mark",
+    "breaker_mark",
+    "breaker_time",
+    "halted_until",
+    "spot_pools",
+    "spot_depth",
+    "spot_time",
+)
 
 
 def _encode_order_meta(_oid: str, meta: OrderMeta) -> Any:
@@ -703,6 +729,9 @@ class Clearinghouse:
 
     last_makers_visited = 0  # (a clearinghouse restored from before it existed reads this)
     trigger_seq = 0
+    # The token a fork switched perps to (``set_settlement_token``); "" while they settle as
+    # genesis says. Committed once set.
+    settlement_token = ""
 
     # Committed entry by entry (qrdx/exchange/commitment.py). Read-only scans use peek*.
     accounts = committed("ch.accounts", _encode_account)
@@ -788,6 +817,7 @@ class Clearinghouse:
             "_now": self.__dict__.get("_now", ZERO),
             "trigger_seq": self.trigger_seq,
             "staker_fees": self.__dict__.get("staker_fees", ZERO),
+            "settlement_token": self.settlement_token,
         }
 
         def restore() -> None:
@@ -1287,22 +1317,7 @@ class Clearinghouse:
         settle = _q_entry(Decimal(str(price)) if price is not None else m.oracle_price)
         if not settle.is_finite() or settle <= 0:
             raise ClearinghouseError(f"{market_id} has no price to settle at")
-        owners = set(self._orders_by_owner(m)) | set(self._trigger_index(m)["owners"])
-        for owner in sorted(owners):
-            self._cancel_orders_of(owner, market_id)
-        holders = sorted(
-            owner
-            for owner, a in self.accounts.peek_items()
-            if a.positions.get(market_id) is not None and a.positions[market_id].size != 0
-        )
-        closed = []
-        for owner in holders:
-            acct = self.account(owner)
-            size = acct.positions[market_id].size
-            realized = self._trade_into(owner, m, -size, settle, self._leverage(acct, m), settle)
-            closed.append({"owner": owner, "size": str(size), "realized": str(realized)})
-        if m.open_interest != 0:
-            raise ClearinghouseError(f"{market_id}'s positions do not net to zero")
+        closed = self._close_market(m, settle)
         m.settled_price = settle
         now = Decimal(str(self.__dict__.get("_now", ZERO)))
         vault = market_maker_address(market_id)
@@ -1312,6 +1327,49 @@ class Clearinghouse:
             if h.unlock > now:
                 self._set_holding(vault, v.leader, dataclasses.replace(h, unlock=now))
         return {"market_id": market_id, "settled_price": str(settle), "closed": closed}
+
+    def _close_market(self, m: Market, settle: Decimal) -> List[Dict[str, str]]:
+        """Cancel every order and trigger in ``m`` and close every position at ``settle`` —
+        zero-sum: the sizes net to zero. (``delist``, ``reprice``.)"""
+        owners = set(self._orders_by_owner(m)) | set(self._trigger_index(m)["owners"])
+        for owner in sorted(owners):
+            self._cancel_orders_of(owner, m.id)
+        holders = sorted(
+            owner
+            for owner, a in self.accounts.peek_items()
+            if a.positions.get(m.id) is not None and a.positions[m.id].size != 0
+        )
+        closed = []
+        for owner in holders:
+            acct = self.account(owner)
+            size = acct.positions[m.id].size
+            realized = self._trade_into(owner, m, -size, settle, self._leverage(acct, m), settle)
+            closed.append({"owner": owner, "size": str(size), "realized": str(realized)})
+        if m.open_interest != 0:
+            raise ClearinghouseError(f"{m.id}'s positions do not net to zero")
+        return closed
+
+    @_mutator
+    def reprice(self, market_id: str) -> Dict[str, Any]:
+        """A token perp when perps switch settlement asset (qrdx/exchange/handlers/perps.py
+        ``switch_settlement``): it is priced in the settlement asset — its spot market's path to
+        it — so no position, order or price of it carries over to the new one. As ``delist``,
+        every order and trigger is cancelled and every position closed at one price (its mark,
+        else its last trade; a market that never traded holds none), but the market stays
+        listed, its price state cleared, priced afresh by its spot market in the new asset."""
+        m = self.market(market_id)
+        settle = next(
+            (p for p in (m.mark_price, m.last_trade_price, m.oracle_price) if p > 0), Decimal(1)
+        )
+        closed = self._close_market(m, _q_entry(settle))
+        for name in _PRICE_STATE_FIELDS:
+            setattr(m, name, Market.__dataclass_fields__[name].default)
+        return {"market_id": market_id, "settled_price": str(_q_entry(settle)), "closed": closed}
+
+    @_mutator
+    def set_settlement_token(self, token: str) -> None:
+        """Perps settle in ``token`` from now on (the switch; its caller moved the backing)."""
+        self.settlement_token = str(token)
 
     def take_staker_fees(self) -> Decimal:
         """The stakers' fee share withheld since the last call (already out of the holder's
@@ -3643,6 +3701,8 @@ class Clearinghouse:
         }
         if self.trigger_seq:
             out["trigger_seq"] = self.trigger_seq
+        if self.settlement_token:  # (absent till a fork switches it: a root unchanged till then)
+            out["settlement_token"] = self.settlement_token
         if len(self.user_vaults):
             out["user_vaults"] = {
                 a: _encode_user_vault(a, v) for a, v in sorted(self.user_vaults.peek_items())
@@ -3690,6 +3750,8 @@ class Clearinghouse:
         sec.value([str(self.vault_total_shares), str(self.holder_balance)])
         if self.trigger_seq:
             sec.value(["trigger_seq", self.trigger_seq])
+        if self.settlement_token:  # (nothing until a fork switches it)
+            sec.value(["settlement_token", self.settlement_token])
         if len(self.user_vaults):  # (nothing until the first user vault)
             sec.raw(self.user_vaults.commitment())
             sec.raw(self.vault_holdings.commitment())

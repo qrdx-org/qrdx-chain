@@ -58,6 +58,9 @@ Environment
                                 transaction is bound to it)
   QRDX_NETWORK_NAME             [qrdx-mainnet for 762, qrdx-testnet for 7620, else qrdx-mainnet]
   QRDX_SLOT_DURATION_MS, ...    any network parameter (qrdx/chain_spec.py PARAMS)
+  QRDX_PERP_COLLATERAL_TOKEN    [empty: none yet; mainnet: USDC bridged from Ethereum] the USD
+                                token perps settle in, by address — never QRDX on a real network
+                                (docs/PERPS_CLEARINGHOUSE.md, "Settling in USD")
   QRDX_VALIDATOR_ENABLED        must be true — a genesis node has to propose
   QRDX_VALIDATOR_WALLET         [/app/data/validator/validator.json]
   QRDX_GENESIS_DELAY            [0] seconds from now to the chain's first slot (a chain other
@@ -275,9 +278,20 @@ def main() -> int:
     # A QRDX network's own chain id implies its name; otherwise the historical default.
     network = NETWORK_NAME or cs.QRDX_NETWORKS.get(chain_id, "qrdx-mainnet")
     try:
-        spec = cs.build_spec(network, chain_id, cs.params_from_environment())
+        params = cs.params_from_environment()
+        if network == cs.MAINNET_NETWORK_NAME:
+            # Mainnet settles perps in USDC bridged from Ethereum unless this environment says
+            # otherwise (chain_spec.MAINNET_SETTLEMENT_PARAMS; `ceremony init` writes the same).
+            for name, value in cs.MAINNET_SETTLEMENT_PARAMS.items():
+                if not os.environ.get(cs.PARAMS[name].env, "").strip():
+                    params[name] = value
+        spec = cs.build_spec(network, chain_id, params)
     except cs.ChainSpecError as e:
         log.error("invalid chain spec: %s", e)
+        return 1
+    settlement = cs.settlement_problem(spec)
+    if settlement:
+        log.error("invalid chain spec: %s (QRDX_PERP_COLLATERAL_TOKEN)", settlement)
         return 1
 
     activate_spec(spec)

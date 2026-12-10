@@ -1369,6 +1369,9 @@ def _execute_block_boundary_duties(
     # stakers' fee share in other assets is sold for QRDX when due.
     mgr.move_perps_staker_fees()
     events += mgr.convert_staker_fees(now)
+    # Then a fork's switch of the perps settlement asset, once it can run: after everything
+    # this block settled in the old one, before the next block's are judged in the new one.
+    events += mgr.switch_settlement()
     for ev in events:
         if ev["type"] == "liquidation":
             logger.info(

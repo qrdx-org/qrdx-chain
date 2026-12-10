@@ -1845,7 +1845,8 @@ class ExchangeStateManager:
     _delist_market = _perps._delist_market
     perps_holder_address = staticmethod(_perps.perps_holder_address)
     _op_retired_perp = _perps._op_retired_perp
-    perp_collateral_token = staticmethod(_perps.perp_collateral_token)
+    perp_collateral_token = _perps.perp_collateral_token
+    switch_settlement = _perps.switch_settlement
     _op_portfolio_asset = _perps._op_portfolio_asset
     unwind_vault_assets = _perps.unwind_vault_assets
     _op_perp_deposit = _perps._op_perp_deposit

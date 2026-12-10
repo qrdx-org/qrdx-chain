@@ -254,12 +254,84 @@ def _op_retired_perp(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exc
     )
 
 
-def perp_collateral_token() -> str:
-    """What perps settle in: a QRC-20 token address (production: the bridged USD
-    stablecoin), "QRDX" for native QRDX, or "" when none is configured."""
+def perp_collateral_token(self: ExchangeStateManager) -> str:
+    """What perps settle in now: a token address (production: the bridged USD stablecoin),
+    "QRDX" for native QRDX, or "" when none is configured — the token a fork switched them to
+    once the switch has run (``switch_settlement``), else genesis's."""
+    switched = self.clearinghouse.settlement_token
+    if switched:
+        return switched
     from ... import constants
 
     return constants.PERP_COLLATERAL_TOKEN
+
+
+def switch_settlement(self: ExchangeStateManager) -> List[Dict[str, Any]]:
+    """The block's tick, last: perps switch to the USD token a fork named
+    (PERP_COLLATERAL_TOKEN, chain_spec ``_check_settlement_switch``) — at the end of the first
+    block at or after the fork in which the token exists and may be issued, so every
+    transaction of a block sees one settlement asset, and the next block's are judged in the
+    new one.
+
+    The clearinghouse always counted one unit of collateral as one dollar; the switch makes the
+    unit a dollar. Every balance, position and order stays as it is: the QRDX backing the
+    margin (the clearinghouse's own record of it) is burned and as much of the token issued to
+    the perps holder in its place. A token perp, priced in the settlement asset, has its
+    positions closed at its mark and is priced afresh (``Clearinghouse.reprice``). A token
+    that does not exist yet, is paused, or whose cap the issue would pass: the switch waits."""
+    from ... import chain_spec
+
+    target = str(
+        chain_spec.param_in_force("PERP_COLLATERAL_TOKEN", int(self._current_block_height))
+    )
+    ch = self.clearinghouse
+    current = self.perp_collateral_token()
+    if not target or target.upper() == "QRDX" or target.lower() == current.lower():
+        return []
+    token = self.tokens.peek(target)
+    backing = ch.holder_balance if current.upper() == "QRDX" else ZERO
+    if (
+        token is None
+        or token.paused
+        or (token.max_supply is not None and token.supply + backing > token.max_supply)
+    ):
+        return []
+    events: List[Dict[str, Any]] = []
+    try:
+        with undo.atomic():
+            for mid in sorted(ch.markets):
+                m = ch.markets[mid]
+                if m.spot_token and m.settled_price <= 0:
+                    repriced = ch.reprice(mid)
+                    for tid, t in sorted(self.trading.twaps.peek_items()):
+                        if t.perp and t.market == mid:
+                            self._cancel_twap(t.owner, tid)
+                    events.append({"type": "perp_repriced", **repriced})
+            holder = self.perps_holder_address()
+            if backing > 0:
+                self._record_balance_delta(holder, -backing)  # burned
+                self._record_token_delta(holder, token.address, self.tokens.issue(target, backing))
+            ch.set_settlement_token(token.address)
+    except Exception as e:  # noqa: BLE001 — deterministic on every node; never fails the block
+        logger.warning("perps settlement switch to %s failed: %s", target, e)
+        return []
+    logger.info(
+        "Perps now settle in %s (%s): %s of margin re-denominated from %s",
+        token.symbol,
+        token.address,
+        backing,
+        current or "none",
+    )
+    events.append(
+        {
+            "type": "settlement_switched",
+            "from": current or None,
+            "to": token.address,
+            "symbol": token.symbol,
+            "redenominated": str(backing),
+        }
+    )
+    return events
 
 
 def _op_portfolio_asset(

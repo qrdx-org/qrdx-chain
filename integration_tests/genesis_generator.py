@@ -51,6 +51,8 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
                                                   (the public testnet's upgrade, rehearsed)
       QRDX_TESTNET_PERP_COLLATERAL=QRDX           perps settle in QRDX (as the public
                                                   testnet), not the scenario stablecoin
+      QRDX_TESTNET_USD_FORK_HEIGHT=N              ...and switch to the scenario stablecoin
+                                                  by a fork at height N
     """
     from qrdx import chain_spec as cs
 
@@ -129,6 +131,12 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
                       "params": {"GOV_VOTING_PERIOD_BLOCKS": blocks(60)}})
     elif os.environ.get("QRDX_ENFORCE_RANDAO", "").lower() in _TRUTHY:
         features.append("randao_selection")
+    usd_height = os.environ.get("QRDX_TESTNET_USD_FORK_HEIGHT", "").strip()
+    if usd_height:
+        # The public testnet's switch from QRDX to a USD token (docs/PERPS_CLEARINGHOUSE.md,
+        # "Settling in USD"): the scenario stablecoin, issued after the fork's height.
+        forks.append({"name": "usd-settlement", "height": int(usd_height), "features": [],
+                      "params": {"PERP_COLLATERAL_TOKEN": stablecoin_address(wallets)}})
     return cs.build_spec(NETWORK_NAME, CHAIN_ID, params, features=features, forks=forks)
 
 

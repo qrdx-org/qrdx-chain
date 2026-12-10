@@ -28,7 +28,7 @@ import hashlib
 import json
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import chain_spec as cs
 
@@ -169,7 +169,7 @@ def load_ceremony(path: str | Path) -> Tuple[Dict[str, Any], List[Dict[str, Any]
     return raw, subs
 
 
-def transcript_hash(ceremony: Mapping[str, Any], subs: List[Mapping[str, Any]]) -> str:
+def transcript_hash(ceremony: Mapping[str, Any], subs: Sequence[Mapping[str, Any]]) -> str:
     """The hash naming a ceremony: its file (submission paths aside) and every submission, in
     address order."""
     body = {k: v for k, v in ceremony.items() if k != "validators"}
@@ -179,7 +179,7 @@ def transcript_hash(ceremony: Mapping[str, Any], subs: List[Mapping[str, Any]]) 
     ).hexdigest()
 
 
-def build(ceremony: Mapping[str, Any], subs: List[Mapping[str, Any]]):
+def build(ceremony: Mapping[str, Any], subs: Sequence[Mapping[str, Any]]):
     """The genesis the ceremony describes: (creator, state, block). Raises CeremonyError on any
     submission or setting that does not hold, and when mainnet's allocations do not add up to
     its supply."""
@@ -207,6 +207,9 @@ def build(ceremony: Mapping[str, Any], subs: List[Mapping[str, Any]]):
         raise CeremonyError(f"chain spec: {e}") from None
     if spec.dev:
         raise CeremonyError("a ceremony starts a real network, not a dev one")
+    settlement = cs.settlement_problem(spec)
+    if settlement:
+        raise CeremonyError(f"chain spec: {settlement}")
     mainnet = chain_id == cs.MAINNET_CHAIN_ID
     if mainnet and network != cs.MAINNET_NETWORK_NAME:
         raise CeremonyError(f"chain id {chain_id} is {cs.MAINNET_NETWORK_NAME}'s")
@@ -292,7 +295,7 @@ def write(creator: Any, state: Any, block: Any, out: str | Path) -> None:
 
 def verify(
     ceremony: Mapping[str, Any],
-    subs: List[Mapping[str, Any]],
+    subs: Sequence[Mapping[str, Any]],
     published: str | Path,
     mine: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -335,13 +338,15 @@ def verify(
 
 
 def example_ceremony(network: str, chain_id: int, genesis_time: int) -> Dict[str, Any]:
-    """A ceremony file to fill in."""
+    """A ceremony file to fill in. Mainnet's settles perps in USDC bridged from Ethereum
+    (chain_spec.MAINNET_SETTLEMENT_PARAMS), with its mint limits for the coordinator to review."""
+    params = cs.MAINNET_SETTLEMENT_PARAMS if network == cs.MAINNET_NETWORK_NAME else {}
     return copy.deepcopy(
         {
             "network": network,
             "chain_id": chain_id,
             "genesis_time": genesis_time,
-            "params": {},
+            "params": params,
             "allocations": {},
             "system_wallet_controller": None,
             "validators": [],

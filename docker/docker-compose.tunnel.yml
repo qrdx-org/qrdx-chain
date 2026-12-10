@@ -182,7 +182,11 @@ services:
       # Network parameters (qrdx/chain_spec.py PARAMS) are written into the genesis chain
       # spec, so they are set HERE, never on the node: a node whose environment sets one to a
       # different value than the spec refuses to start.
-      QRDX_PERP_COLLATERAL_TOKEN: "${QRDX_PERP_COLLATERAL_TOKEN:-QRDX}"
+      # Perps settle in USD: the address of the USD token they settle in (one deployed with
+      # TOKEN_DEPLOY; its address derives from the deployer, its nonce and the symbol). Empty:
+      # none yet — deposits are refused until a fork names one (docs/PERPS_CLEARINGHOUSE.md,
+      # "Settling in USD"). QRDX is refused: it would count one QRDX as one dollar.
+      QRDX_PERP_COLLATERAL_TOKEN: "${QRDX_PERP_COLLATERAL_TOKEN:-}"
       QRDX_VALIDATOR_ENABLED: "${QRDX_VALIDATOR_ENABLED:-true}"
       QRDX_VALIDATOR_WALLET: "${QRDX_VALIDATOR_WALLET:-/app/data/validator/validator.json}"
     depends_on:

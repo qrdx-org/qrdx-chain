@@ -36,7 +36,8 @@ def _subs(operators, stake="100000"):
 def _ceremony(stake_total=Decimal(400_000), **over):
     """Mainnet: every QRDX of the supply allocated (4 stakes, the system wallets, the rest)."""
     rest = Decimal(10_000_000) - stake_total - Decimal(14_000)
-    c = {"network": NET, "chain_id": CHAIN, "genesis_time": FUTURE, "params": {},
+    c = {"network": NET, "chain_id": CHAIN, "genesis_time": FUTURE,
+         "params": gc.example_ceremony(NET, CHAIN, FUTURE)["params"],    # (as `ceremony init`)
          "allocations": {"0xPQ" + "c" * 64: str(rest)},
          "system_wallet_controller": CONTROLLER}
     c.update(over)
@@ -199,3 +200,23 @@ def test_the_ceremony_from_the_command_line(operators, tmp_path, monkeypatch):
     r = run.invoke(cli.cli, ["build", str(tmp_path / "past.json"), "--out",
                              str(tmp_path / "g2.json")])
     assert r.exit_code != 0 and "has passed" in r.output
+
+
+# ── settlement ──────────────────────────────────────────────────────────────────────────
+
+def test_mainnet_settles_perps_in_bridged_usdc_and_no_real_network_in_qrdx(operators):
+    """``ceremony init`` writes mainnet's settlement — USDC bridged from Ethereum, with mint
+    limits — and the build refuses a real network settling in QRDX, or mainnet in a token the
+    bridge does not carry or may not mint (chain_spec.settlement_problem)."""
+    params = gc.example_ceremony(NET, CHAIN, FUTURE)["params"]
+    assert params == cs.MAINNET_SETTLEMENT_PARAMS
+    assert params["PERP_COLLATERAL_TOKEN"] == cs.bridge_token_address(1, cs.USDC_ETHEREUM)
+    assert gc.example_ceremony("qrdx-testnet", 7620, FUTURE)["params"] == {}
+    subs = [gc.submission(w, NET, CHAIN, "100000") for w in operators]
+    for wrong, refusal in (
+        ({**params, "PERP_COLLATERAL_TOKEN": "QRDX"}, "not QRDX"),
+        ({**params, "PERP_COLLATERAL_TOKEN": "0x" + "ab" * 20}, "BRIDGE_ASSETS token"),
+        ({**params, "BRIDGE_MINT_LIMITS": []}, "no entry for USDC"),
+    ):
+        with pytest.raises(gc.CeremonyError, match=refusal):
+            gc.build(_ceremony(params=wrong), subs)

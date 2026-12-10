@@ -82,7 +82,7 @@ def ceremony(work: Path, genesis_delay: int, network: Optional[str] = None,
         "network": network,
         "chain_id": chain_id,
         "genesis_time": int(time.time()) + genesis_delay,
-        "params": {},
+        "params": gc.example_ceremony(network, chain_id, 0)["params"],  # (as `ceremony init`)
         "allocations": {holder.address: str(rest)},
         "system_wallet_controller": controller.address,
         "validators": names,

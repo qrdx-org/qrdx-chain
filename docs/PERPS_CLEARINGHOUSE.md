@@ -35,8 +35,8 @@ with no balance: it minted QRDX on every winning trade and burned it on every lo
   sum of all position sizes is always zero.
 * All perp collateral lives in **one clearinghouse holder** (`0xPERP…`). The collateral is the
   token named by `QRDX_PERP_COLLATERAL_TOKEN` — the USD stablecoin, held in the consensus QRC-20
-  ledger — or native QRDX in `account_state` when that is set to `QRDX`; unset, deposits are
-  refused. It moves only on `PERP_DEPOSIT` (trader → holder) and `PERP_WITHDRAW` (holder →
+  ledger — or native QRDX in `account_state` when that is set to `QRDX` (dev networks, and the
+  public testnet until it switches: §8b); unset, deposits are refused. It moves only on `PERP_DEPOSIT` (trader → holder) and `PERP_WITHDRAW` (holder →
   trader). Vault deposits, trading, realized PnL, fees, funding and liquidations move value
   **between internal account records** — never in or out of the holder. A token deposit is
   always checked against the trader's token balance: the token flush is not gated, so an
@@ -223,6 +223,43 @@ exchange), so the chain takes it from them:
 default) with the fee gate on: every market costs every node work in every block and a place in
 the validators' votes, so listing one must not be nearly free. A market trades only once
 validators price it.
+
+## 8b. Settling in USD
+
+Perps settle in a USD stablecoin: the clearinghouse counts one unit of collateral as one dollar
+(Hyperliquid's USDC model), so the unit must be one. A network that settled in QRDX paid a dollar
+of profit as one QRDX and counted QRDX margin as dollars.
+
+* **Mainnet** settles in USDC bridged from Ethereum (docs/BRIDGE.md): `ceremony init` writes it
+  into the ceremony file (`chain_spec.MAINNET_SETTLEMENT_PARAMS`: `BRIDGE_ASSETS`,
+  `PERP_COLLATERAL_TOKEN` = the bridged token's address, `BRIDGE_MINT_LIMITS` of 250,000 a day and
+  5,000,000 in all for the coordinator to review), and the build refuses mainnet settling in
+  anything the bridge does not carry and may not mint.
+* **No new real network settles in QRDX.** The ceremony and `docker/genesis-init.py` refuse it
+  (`chain_spec.settlement_problem`); a dev network may.
+* **A running network switches by a fork.** `PERP_COLLATERAL_TOKEN` is a parameter a fork may
+  change (docs/PROTOCOL_UPGRADES.md §4b) — once, from `QRDX` (or none) to a token, by its address;
+  never to a bridged token (`chain_spec._check_settlement_switch`). The switch
+  (`switch_settlement`, last in the block's tick) runs at the end of the first block from the
+  fork's height in which the token exists and may be issued, so every transaction of a block
+  sees one settlement asset:
+  * every account, position, order and vault share stays exactly as it was — their numbers were
+    always dollars;
+  * the QRDX backing them (the clearinghouse's own record, `holder_balance`) is **burned**, and as
+    much of the token **issued** to the perps holder in its place — the one issue the protocol
+    makes of a token, whatever its mint authority, within its cap;
+  * a token perp is priced in the settlement asset, so its positions close at its mark, its
+    orders, triggers and TWAPs are cancelled, and its price state clears
+    (`Clearinghouse.reprice`); it stays listed and is priced afresh in the new asset;
+  * a token that does not exist yet, is paused, or whose cap the issue would pass: the switch
+    waits, block after block.
+
+  From the next block, deposits and withdrawals move the token. `perp_getSettlement` reports what
+  perps settle in, the backing, and a scheduled switch (its fork, whether it is approved, whether
+  the token exists yet). The switch is in the exchange's commitment once made (absent before, so
+  a chain that never switches keeps its roots). Live rehearsal:
+  `python -m integration_tests.upgrade_rehearsal --fork usd --fork-height 1200`; the public
+  testnet's procedure is in docs/RUNBOOK.md ("Switching the public testnet's perps to USD").
 
 ## 9. Phases
 

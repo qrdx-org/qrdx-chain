@@ -54,6 +54,22 @@ def _node_spec(node: str) -> Dict[str, Any]:
         raise click.ClickException(f"cannot read {node}/chain_spec: {e}") from None
 
 
+def _token_on(node: str, token: str) -> Optional[Dict[str, Any]]:
+    """The token at ``token`` on ``node`` (exchange_getToken), None if it has none."""
+    import httpx
+
+    try:
+        r = httpx.post(
+            node.rstrip("/") + "/rpc",
+            json={"jsonrpc": "2.0", "id": 1, "method": "exchange_getToken", "params": [token]},
+            timeout=20.0,
+        )
+        r.raise_for_status()
+        return r.json().get("result")
+    except Exception:  # noqa: BLE001 — a hint, not a check
+        return None
+
+
 def _parse_param(text: str) -> Tuple[str, Any]:
     name, sep, raw = text.partition("=")
     name = name.strip()
@@ -187,6 +203,19 @@ def schedule_cmd(
                 f"the fork at {at} would stay dormant (use --height auto)",
                 err=True,
             )
+    settle = changes.get("PERP_COLLATERAL_TOKEN")
+    if settle and node:
+        # The switch waits at the fork's height until the token exists (it issues the token to
+        # back the margin it re-denominates): say which it will be, or that it is not there yet.
+        t = _token_on(node, settle)
+        if t is None:
+            click.echo(
+                f"note: {node} holds no token at {settle} yet; perps switch to it at the end of "
+                f"the first block from {at} in which it exists",
+                err=True,
+            )
+        else:
+            click.echo(f"perps switch to {t.get('symbol')} ({t.get('name')}) at {settle}")
     digest = cs.ChainSpec.fork_definition_hash(new.forks[-1])
     click.echo(json.dumps(new.forks[-1], indent=2, sort_keys=True))
     click.echo(f"definition hash: {digest}")

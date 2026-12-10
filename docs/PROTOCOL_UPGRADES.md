@@ -200,6 +200,7 @@ The parameters a fork may change today:
 | `BLOCK_EXCHANGE_GAS_LIMIT` | the block's height (docs/BLOCK_LIMITS.md) |
 | `GOV_VOTING_PERIOD_BLOCKS` | the block that opens a proposal |
 | `GOV_TIMELOCK_BLOCKS`, `GOV_EXECUTION_WINDOW_BLOCKS` | the block that passes it |
+| `PERP_COLLATERAL_TOKEN` | each block's tick; once, from `QRDX` (or none) to a token that is not bridged — the switch re-denominates the margin (docs/PERPS_CLEARINGHOUSE.md §8b) |
 
 A proposal keeps the deadlines it was given. A fork naming any other parameter is refused by
 every node. To make another parameter adjustable, route every reader through `param_in_force`

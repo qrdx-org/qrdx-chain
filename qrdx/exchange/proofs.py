@@ -128,6 +128,8 @@ def parts(mgr, cache: Dict[str, Tuple[bytes, bytes]]) -> Dict[str, bytes]:
             str(ch.vault_total_shares),
             str(ch.holder_balance),
             ch.trigger_seq,
+            # the token a fork switched perps to: only once it has (a root unchanged till then)
+            *([ch.settlement_token] if ch.settlement_token else []),
         ],
         "governance": [mgr.governance.next_id, mgr.governance.master_frozen_at],
         "trading": [mgr.trading.seq],

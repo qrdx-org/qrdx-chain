@@ -10,6 +10,12 @@ QRDX. Before the fork, naming a listed market in CREATE_MARKET fails as it alway
 the same transaction seeds the market's book (the protocol quotes it), a proposal gets the new
 voting period, and a governance listing opens its market with the proposer's liquidity.
 
+``--fork usd`` rehearses the public testnet's switch to USD settlement (PERP_COLLATERAL_TOKEN,
+docs/PERPS_CLEARINGHOUSE.md "Settling in USD"): two traders hold positions on QRDX margin; past
+the fork perps still settle in QRDX until the USD token is deployed; then every node burns the
+QRDX backing and issues the token in its place, positions untouched, and margin moves in the
+token from then on.
+
 What it does (docs/PROTOCOL_UPGRADES.md §8):
 
   1. Writes a testnet genesis whose chain spec schedules the ``randao`` fork (RANDAO proposer
@@ -189,6 +195,118 @@ async def _books_after(client, urls, upgraded, wallets, check):
               f"{u}: AVAX is listed with its vault")
 
 
+USD_MARKET = f"{BOOKS_BASE}-USD-PERP"
+
+
+async def _balance(client, url, address):
+    info = await _get(client, url, f"/get_address_info?address={address}")
+    try:
+        return float(info["result"]["balance"])
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+async def _positions(client, url, address):
+    """market id → position size (a float), as perp_getAccount reports them."""
+    acct = await _rpc(client, url, "perp_getAccount", [address]) or {}
+    return {mid: float(p["size"]) for mid, p in (acct.get("positions") or {}).items()}
+
+
+async def _usd_before(client, urls, wallets, check):
+    """Before the fork: QRDX margin and a position on each side."""
+    from qrdx.exchange import ExchangeOpType
+    from integration_tests.config import ORACLE_FEED_FILE
+
+    ORACLE_FEED_FILE.write_text(json.dumps({BOOKS_BASE: "30000", "BTC": "30000"}))
+    trader, val0 = wallets["Perp Trader"], wallets["Validator 0"]
+    for who, amount in ((trader, "60000"), (val0, "30000")):
+        rec = await _send(client, urls[0], who, ExchangeOpType.PERP_DEPOSIT, {"amount": amount})
+        check(bool(rec) and rec["success"], f"{amount} QRDX deposited as margin ({rec and rec['error']})")
+    for _ in range(60):  # the validators' votes price the market
+        m = next((m for m in await _rpc(client, urls[0], "perp_getMarkets") or []
+                  if m.get("market_id") == USD_MARKET), None)
+        if m and float(m.get("oracle_price") or 0) > 0:
+            break
+        await asyncio.sleep(1)
+    rec = await _send(client, urls[0], trader, ExchangeOpType.PERP_ORDER,
+                      {"market_id": USD_MARKET, "side": "sell", "size": "1", "price": "30000"})
+    check(bool(rec) and rec["success"], f"the trader offers 1 {BOOKS_BASE} ({rec and rec['error']})")
+    rec = await _send(client, urls[0], val0, ExchangeOpType.PERP_ORDER,
+                      {"market_id": USD_MARKET, "side": "buy", "size": "1", "price": "30000"})
+    check(bool(rec) and rec["success"], f"validator 0 takes it ({rec and rec['error']})")
+    sides = (await _positions(client, urls[0], trader["address"]),
+             await _positions(client, urls[0], val0["address"]))
+    check(sides == ({USD_MARKET: -1.0}, {USD_MARKET: 1.0}),
+          f"a position each side, on QRDX margin ({sides})")
+    return sides
+
+
+async def _usd_after(client, urls, upgraded, wallets, sides, check):
+    """Past the fork: QRDX until the token exists; then the switch, on every node alike."""
+    from qrdx.exchange import ExchangeOpType
+    from integration_tests.config import STABLECOIN_SYMBOL
+    from integration_tests.genesis_generator import stablecoin_address
+
+    usd = stablecoin_address(wallets)
+    trader, val0, issuer = wallets["Perp Trader"], wallets["Validator 0"], wallets["Stablecoin Issuer"]
+    st = await _rpc(client, upgraded[0], "perp_getSettlement") or {}
+    check(st.get("token") == "QRDX" and (st.get("pending") or {}).get("token") == usd
+          and (st.get("pending") or {}).get("token_exists") is False,
+          f"past the fork, perps still settle in QRDX: no token yet ({st})")
+    holder = st.get("holder")
+    backing = await _balance(client, upgraded[0], holder)
+    check(bool(backing) and backing > 0, f"the perps holder holds {backing} QRDX of margin")
+
+    rec = await _send(client, urls[0], issuer, ExchangeOpType.TOKEN_DEPLOY, {
+        "name": "Testnet USD", "symbol": STABLECOIN_SYMBOL, "decimals": 6,
+        "total_supply": "1000000", "mint_authority": issuer["address"]})
+    check(bool(rec) and rec["success"], f"the USD token is deployed ({rec and rec['error']})")
+    views = []
+    for _ in range(30):
+        views = [await _rpc(client, u, "perp_getSettlement") or {} for u in upgraded]
+        if all(v.get("switched") for v in views):
+            break
+        await asyncio.sleep(1)
+    check(all(v.get("token") == usd and v.get("switched") and v.get("symbol") == STABLECOIN_SYMBOL
+              for v in views), f"every upgraded node settles in {STABLECOIN_SYMBOL} ({views})")
+    for u in upgraded:
+        burned = await _balance(client, u, holder)
+        issued = await _rpc(client, u, "exchange_getTokenBalance", [usd, holder])
+        check(burned == 0 and issued is not None and float(issued) == backing,
+              f"{u}: the QRDX backing is burned ({burned}) and {issued} {STABLECOIN_SYMBOL} back it")
+        now = (await _positions(client, u, trader["address"]),
+               await _positions(client, u, val0["address"]))
+        check(now == sides, f"{u}: the positions are untouched ({now})")
+
+    rec = await _send(client, urls[0], trader, ExchangeOpType.PERP_WITHDRAW, {"amount": "1000"})
+    check(bool(rec) and rec["success"], f"the trader withdraws 1000 ({rec and rec['error']})")
+    got = await _rpc(client, upgraded[-1], "exchange_getTokenBalance", [usd, trader["address"]])
+    check(got is not None and float(got) == 1000, f"…and receives {got} {STABLECOIN_SYMBOL}, not QRDX")
+    rec = await _send(client, urls[0], trader, ExchangeOpType.PERP_DEPOSIT, {"amount": "400"})
+    check(bool(rec) and rec["success"], f"a deposit takes {STABLECOIN_SYMBOL} ({rec and rec['error']})")
+    for _ in range(10):
+        left = await _rpc(client, upgraded[-1], "exchange_getTokenBalance", [usd, trader["address"]])
+        if left is not None and float(left) == 600:
+            break
+        await asyncio.sleep(1)
+    check(left is not None and float(left) == 600, f"…{left} {STABLECOIN_SYMBOL} left")
+
+
+async def _agree(client, upgraded, lo, hi, check):
+    """Every upgraded node holds the same block at every height from ``lo`` to ``hi``."""
+    agree = True
+    for h in range(lo, hi + 1):
+        hashes = set()
+        for u in upgraded:
+            b = await _get(client, u, f"/get_block?block={h}")
+            blk = ((b or {}).get("result") or {}).get("block") or {}
+            hashes.add(blk.get("hash") or blk.get("block_hash"))
+        if len(hashes) != 1 or None in hashes:
+            agree = False
+            logger.info("    height %d: %s", h, hashes)
+    check(agree and hi >= lo, f"upgraded nodes agree on every block hash from {lo} to {hi}")
+
+
 async def _approve_fork_on_chain(client, urls, wallets, fork, check) -> bool:
     """Validator 0 proposes approving ``fork`` (its exact definition, from the node's spec), all
     three validators vote yes (2/3 of three equal stakes needs all three), and once the timelock
@@ -243,6 +361,7 @@ async def _approve_fork_on_chain(client, urls, wallets, fork, check) -> bool:
 FORKS = {
     "randao": ("QRDX_TESTNET_RANDAO_FORK_HEIGHT", "randao_selection"),
     "books": ("QRDX_TESTNET_BOOKS_FORK_HEIGHT", "perp_market_liquidity"),
+    "usd": ("QRDX_TESTNET_USD_FORK_HEIGHT", None),  # (a parameter, no feature)
 }
 
 
@@ -252,7 +371,7 @@ async def main(args) -> int:
     if args.fork == "randao":
         os.environ.setdefault("QRDX_SLOT_DURATION_MS", "6000")
         os.environ.setdefault("QRDX_SLOTS_PER_EPOCH", "4")
-    else:
+    else:  # the public testnet's settings: perps settled in QRDX, 250 ms slots
         os.environ.setdefault("QRDX_TESTNET_PERP_COLLATERAL", "QRDX")
 
     from integration_tests.config import CONFIGS_DIR, GENESIS_FILE, TESTNET_DIR
@@ -308,10 +427,16 @@ async def main(args) -> int:
             wallets = {}
             for i in range(3):
                 wallets[f"Validator {i}"] = json.load(open(WALLETS_DIR / f"validator_{i}.json"))
-            if args.fork == "books":
+            sides = None
+            if args.fork in ("books", "usd"):
                 wallets["Perp Trader"] = json.load(open(WALLETS_DIR / "perp_trader.json"))
+            if args.fork == "books":
                 await _books_before(client, urls, wallets, check)
-            await _approve_fork_on_chain(client, urls, wallets, args.fork, check)
+            if args.fork == "usd":
+                wallets["Stablecoin Issuer"] = json.load(open(WALLETS_DIR / "stablecoin_issuer.json"))
+                sides = await _usd_before(client, urls, wallets, check)
+            fork_name = "usd-settlement" if args.fork == "usd" else args.fork
+            await _approve_fork_on_chain(client, urls, wallets, fork_name, check)
             upgraded_reports = [await _get(client, u, "/chain_spec") for u in upgraded]
             check(all(r and r["forks"][0]["approval"]["approved"] for r in upgraded_reports),
                   "every upgraded node sees the fork approved")
@@ -332,27 +457,28 @@ async def main(args) -> int:
             check(min(heads) >= target, f"the upgraded chain advanced past the fork to {target}")
 
             after = [await _get(client, u, "/chain_spec") for u in upgraded]
-            check(all(a and a["forks"][0]["status"] == "active" and feature
-                      in a["active_features"] for a in after),
+            check(all(a and a["forks"][0]["status"] == "active" and (feature is None or feature
+                      in a["active_features"]) for a in after),
                   "every upgraded node reports the fork active")
             check(len({a["fork_id"]["hash"] for a in after if a}) == 1 and
                   after[0]["fork_id"]["hash"] != before[0]["fork_id"]["hash"],
                   "upgraded nodes share one post-fork fork id, different from the pre-fork one")
 
-            agree = True
-            for h in range(max(1, H - 3), min(heads) + 1):
-                hashes = set()
-                for u in upgraded:
-                    b = await _get(client, u, f"/get_block?block={h}")
-                    blk = ((b or {}).get("result") or {}).get("block") or {}
-                    hashes.add(blk.get("hash") or blk.get("block_hash"))
-                if len(hashes) != 1 or None in hashes:
-                    agree = False
-                    logger.info("    height %d: %s", h, hashes)
-            check(agree, f"upgraded nodes agree on every block hash from {H - 3} to {min(heads)}")
+            await _agree(client, upgraded, max(1, H - 3), min(heads), check)
 
             if args.fork == "books":
                 await _books_after(client, urls, upgraded, wallets, check)
+            if args.fork == "usd":
+                await _usd_after(client, urls, upgraded, wallets, sides, check)
+                # The switch and the token moves after it: still one chain, block by block.
+                await asyncio.sleep(5)
+                tips = [((await _get(client, u, "/chain_spec")) or {}).get("head", -1)
+                        for u in upgraded]
+                await _agree(client, upgraded, min(heads), min(tips), check)
+                health = [await _get(client, u, "/healthz") or {} for u in upgraded]
+                check(all("previous_run" in h and h.get("unclean_exits") == 0 for h in health),
+                      f"every node reports how its last run ended "
+                      f"({[h.get('previous_run') for h in health]})")
 
             stale_report = await _get(client, stale_url, "/chain_spec")
             stale_head = stale_report["head"] if stale_report else -1

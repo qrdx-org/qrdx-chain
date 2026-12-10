@@ -477,6 +477,19 @@ class TokenRegistry:
         self.changed.add(t.address)
         return v
 
+    def issue(self, token: str, value: Any) -> Decimal:
+        """The protocol's own issue of ``token``, whoever its mint authority is: the perps
+        settlement switch backing the margin it re-denominates (qrdx/exchange/handlers/perps.py
+        ``switch_settlement``, which a fork names the token for). Within its cap, never while
+        it is paused (the caller credits the balance)."""
+        t = self._live(token, "minting")
+        v = amount(value)
+        if t.max_supply is not None and t.supply + v > t.max_supply:
+            raise TokenError(f"issuing {v} would exceed {t.symbol}'s max supply {t.max_supply}")
+        t.supply += v
+        self.changed.add(t.address)
+        return v
+
     def burn(self, token: str, value: Any) -> Decimal:
         """Reduce the supply (the caller debits the burner's balance)."""
         t = self._live(token, "burning")

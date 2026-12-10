@@ -49,7 +49,11 @@ python -m qrdx.cli.ceremony init ceremony.json --network qrdx-mainnet --chain-id
 
 - `params`: the chain-spec parameters that differ from this release's defaults
   (docs/PROTOCOL_UPGRADES.md §2). Mainnet's are a launch decision (docs/MAINNET_READINESS.md
-  §3): among them the settlement asset `PERP_COLLATERAL_TOKEN` and `BRIDGE_ASSETS`.
+  §3). `init` writes mainnet's settlement: perps settle in USDC bridged from Ethereum
+  (`BRIDGE_ASSETS`, `PERP_COLLATERAL_TOKEN` = its bridged address), which the bridge mints at most
+  250,000 of a day and 5,000,000 in all (`BRIDGE_MINT_LIMITS`) — review the limits. `build`
+  refuses a real network settling in QRDX, and mainnet settling in a token the bridge does not
+  carry or may not mint (docs/PERPS_CLEARINGHOUSE.md §8b).
 - `allocations`: every prefunded account, in QRDX.
 - `system_wallet_controller`: the PQ address controlling the ten system wallets (14,000 QRDX in
   all) until their master sunset (docs/GOVERNANCE.md §3); `null` for none.

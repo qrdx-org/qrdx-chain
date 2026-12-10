@@ -26,6 +26,7 @@ from the same views as the REST endpoints (qrdx/exchange/views.py), so all surfa
 
     perp_getMarkets()   perp_getMarket(id)   perp_getOrderBook(id, depth)
     perp_getAccount(address)   perp_getOpenOrders(address)   perp_getVault()
+    perp_getSettlement()   (what perps settle in, and a fork's pending switch)
     perp_getTrades(id, limit)   perp_getEvents(market_id, address, types, since, limit)
     perp_getTriggers(address)   perp_getTwaps(address)   perp_getFeeSchedule(address)
     perp_getUserVaults(leader)   perp_getUserVault(vault, holder)
@@ -484,6 +485,12 @@ class PerpModule(RPCModule):
         from ...exchange import views
 
         return views.vault(_manager())
+
+    @rpc_method
+    async def getSettlement(self) -> Dict[str, Any]:
+        from ...exchange import views
+
+        return views.settlement(_manager())
 
     @rpc_method
     async def getTrades(self, market_id: str, limit: int = 50) -> List[Dict[str, Any]]:
