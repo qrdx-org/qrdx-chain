@@ -91,7 +91,7 @@ class P2PConfig:
     private_key_path: Optional[str] = None
 
     # Node name (for status messages)
-    node_name: str = "QRDX/v3.0.0"
+    node_name: str = "QRDX/v3.1.0"
 
     # Chain ID
     chain_id: int = 1

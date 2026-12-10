@@ -1,6 +1,6 @@
 [project]
 name = "qrdx-chain"
-version = "3.0.0"
+version = "3.1.0"
 description = "QRDX Blockchain - Web3 compatible with post-quantum cryptography"
 readme = "README.md"
 license = {text = "MIT"}

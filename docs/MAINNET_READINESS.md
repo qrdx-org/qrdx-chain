@@ -306,17 +306,17 @@ No code change clears these; each needs a person or an outside party.
    * the free lane's numbers;
    * every trading and risk default listed there;
    * mainnet's chain-spec values.
-6. **Chain ids** 762 and 7620, registered (in progress).
+6. **Chain ids** 762 and 7620, registered: the entries are ready in `release/chain-registry/`
+   (still free on 2026-12-10); the pull request to ethereum-lists/chains is the project's.
 7. **The bridge's custodians**, for each source chain:
    * a Safe whose signers are independent people in different places, with a threshold such as
      4 of 7;
    * the lockbox deployed with `scripts/bridge/deploy_lockbox.py --verify-build`;
    * each validator on its own source-chain RPC;
-   * `BRIDGE_ASSETS` and `PERP_COLLATERAL_TOKEN` in the spec. **Decide the settlement asset
-     first:** the clearinghouse counts one unit of collateral as one dollar, so settling the
-     USD markets in QRDX (the testnet's default) needs QRDX-quoted markets or a margin engine
-     that prices QRDX (docs/KNOWN_ISSUES.md, "Perps settled in QRDX count one QRDX as one
-     dollar"). It cannot change once the network runs.
+   * `BRIDGE_ASSETS`, `PERP_COLLATERAL_TOKEN` and `BRIDGE_MINT_LIMITS` in the spec. Decided
+     2026-12-10: perps settle in USD — USDC bridged from Ethereum, which `ceremony init` writes
+     (docs/PERPS_CLEARINGHOUSE.md §8b). The mint limits it writes (250,000 a day, 5,000,000 in
+     all) are a starting value to review.
 8. **The genesis ceremony and operator documentation** (the ceremony's tooling and procedure:
    docs/GENESIS_CEREMONY.md; rehearsed end to end by `integration_tests/mainnet_rehearsal.py`):
    * who seeds the genesis perp markets' books at launch, and with how much (`CREATE_MARKET`
@@ -641,9 +641,12 @@ running the launch path itself:
 | 7 | Found while widening slashing detection: a slashing proof made from ONE public block (its copy under another `hash`) or ONE public vote (a hex field in capitals) verified, so any proposer could slash and eject any validator | **done** (critical): proofs compare signing roots; no chain had carried a proof, so no fork |
 | 7 | Keys that signed a second history were never convicted (a block was compared only at the same height, at the tip); every block carried every proof ever recorded (the oldest 16, starving later ones), each holding two whole blocks | **done**: refused blocks and a diverging peer's newest blocks are compared by slot; a proof rides until the chain carries one against its offender, as two signed headers. Live (`long_range.py`): every honest node convicted exactly the 3 keys that signed both histories, never the 4th; they were ejected within 5 s and validator 0 kept the chain finalizing |
 | 7 | A long run watching memory (`qrdx_process_resident_bytes`; `QRDX_MEMORY_PROFILE` traces allocations) | **done**: found every node holding ~1.4 GB of transactions for its peers under load (a count-bounded pool of 262,144 PQ-signed transactions); bounded by bytes now (`QRDX_P2P_POOL_MB`, 256), the soak levels off at ~700 MB a node |
-| 7 | The public testnet's node restarts every 8–53 minutes (docs/KNOWN_ISSUES.md) | open: its traffic is too light for the pool to explain it; needs the node's exit code and logs |
+| 7 | The public testnet's node restarts every 8–53 minutes (docs/KNOWN_ISSUES.md) | open: its traffic is too light for the pool to explain it; this release's run record names the next restart's cause |
 | 7 | Operator runbooks: validator operations, incident response, key rotation | **done** (docs/RUNBOOK.md: an entry per alert; `scripts/validator/keystore.py rekey` for a new keystore password) |
-| 7 | Decisions this pass surfaced: the perps settlement asset (one collateral unit is counted as one dollar), mainnet's seeds, the release's genesis pin (`PINNED_NETWORKS`, printed by `ceremony build`) | **yours** |
+| 7 | The perps settlement asset (one collateral unit is counted as one dollar): **USD**, decided 2026-12-10 | **done**: mainnet settles in USDC bridged from Ethereum (`ceremony init` writes it, with mint limits to review); no new real network settles in QRDX; a running one switches by a fork that burns the QRDX backing and issues the USD token in its place (docs/PERPS_CLEARINGHOUSE.md §8b). Live: `upgrade_rehearsal.py --fork usd` passes |
+| 7 | The public testnet's restarts: the node now says how each run ended (clean, exception, native crash, or killed — with its memory against the container's limit), on `/healthz` and `/metrics` | **done**; the testnet's next restart on this release names its cause |
+| 7 | The first release's notes and version (3.1.0); chain registry entries for 762 and 7620 (`release/chain-registry/`) | **done**; tagging needs the maintainer keys, the registry pull request is yours |
+| 7 | Mainnet's seeds and DNS seed operators (servers to run), the release's genesis pin (`PINNED_NETWORKS`, printed by `ceremony build` — mainnet's genesis does not exist before the ceremony) | **yours**, at launch |
 
 Not in this plan, and why:
 

@@ -71,6 +71,24 @@ the core, report it). A node that will not start says why in its log: a genesis 
 cannot run, an environment setting that conflicts with the spec, a fork it does not know
 (upgrade), a keystore it cannot open.
 
+### A node that restarts on its own
+
+Its uptime (`qrdx_uptime_seconds`) keeps resetting. The node records how each run ended
+(qrdx/node/run_record.py: `<database>.run.json` and `<database>.crash.log` beside its
+database, e.g. `qrdx.run.json`) and says so after the
+restart — in its log (`[startup] previous run … ended: …`), on `/healthz` (`previous_run`,
+`unclean_exits`) and in `/metrics` (`qrdx_previous_run{how=…}`, `qrdx_unclean_exits_total`,
+`qrdx_previous_run_peak_anon_bytes` against `qrdx_memory_limit_bytes`) — so it can be read from
+outside, without the host:
+
+* `clean` — something stopped it (a deploy, `docker restart`, a host update).
+* `exception` — an uncaught Python error, quoted in `detail`: a bug to report with it.
+* `crashed` — a fatal signal in native code; the start logs the report (`<database>.crash.prev.log`):
+  keep it and report it.
+* `killed` — no word of its own: SIGKILL. With its own memory near the container's limit at its
+  last heartbeat, the OOM killer (raise the limit, report the growth); otherwise `docker kill`, a
+  supervisor, or the host stopping — `docker inspect` and the host's logs tell which.
+
 ### ChainStall (critical)
 
 The tip is more than a minute old on this node. If every node shows it, the network has stopped
@@ -140,6 +158,44 @@ all releases until explained.
 
 The quantum-emergency protocol is on (QUANTUM_MIGRATION.md): ECDSA keys no longer sign and the
 bridge has stopped. Recovery is a protocol upgrade, coordinated by the validators.
+
+### Switching the public testnet's perps to USD
+
+The public testnet settles perps in QRDX (its genesis predates USD settlement:
+docs/PERPS_CLEARINGHOUSE.md §8b). It switches by a fork, with no new genesis. On the docker
+tunnel node, with `C="docker compose -f docker/docker-compose.tunnel.yml"` and the stack's usual
+environment (as PROTOCOL_UPGRADES.md §8):
+
+1. **Upgrade** to a release with USD settlement: `$C build`, `$C up -d`.
+2. **Deploy the USD token** with the wallet that will hand it out — it is the mint authority, as
+   the genesis allocation's holder hands out QRDX. A plain token: no transfer fee, not pausable,
+   no cap (the switch issues the margin's worth of it, and waits while it cannot):
+
+   ```bash
+   qrdx-wallet token deploy wallet.json "Testnet USD" tUSD --decimals 6 --mint-authority self \
+       --node https://test.qrdx.org --wait          # the receipt's token_address
+   ```
+
+3. **Schedule the fork** — with the pending `perp_market_liquidity` and 3-day voting period if
+   they are not scheduled yet: one fork, one approval. The tool names the token it finds:
+
+   ```bash
+   $C run --rm --no-deps node python -m qrdx.cli.fork schedule /app/data/genesis_config.json \
+       --name usd-settlement --height auto --node https://test.qrdx.org \
+       --feature perp_market_liquidity --param GOV_VOTING_PERIOD_BLOCKS=1036800 \
+       --param PERP_COLLATERAL_TOKEN=<token_address>
+   $C up -d
+   ```
+
+4. **Approve it on chain**, at least GOV_FORK_APPROVAL_LEAD_BLOCKS before its height (or it
+   stays dormant): `W=/app/data/validator/validator.json; N="--node http://127.0.0.1:3007"`, then
+   `$C exec node python -m qrdx.cli.wallet gov propose-fork $W usd-settlement $N`,
+   `… gov vote $W <id> yes $N`, and after the timelock `… gov execute $W <id> $N`.
+5. **At the fork's height** the margin is re-denominated at the end of the block: the 0xPERP
+   holder's QRDX is burned and as much tUSD issued to it; every balance and position stays.
+   `perp_getSettlement` shows it (`switched: true`, `token`, `backing`); before, its `pending`
+   says whether the fork is approved and the token found. Then hand out tUSD as QRDX is handed
+   out (`qrdx-wallet token mint wallet.json <token_address> <amount> --to <address>`).
 
 ---
 

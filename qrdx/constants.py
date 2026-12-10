@@ -60,7 +60,7 @@ LOG_BACKUP_COUNT = 5
 # ==================================================================================
 # CORE PROTOCOL CONSTANTS
 # ==================================================================================
-NODE_VERSION = "3.0.0"
+NODE_VERSION = "3.1.0"
 ENDIAN: Final = "little"
 CURVE = curve.P256
 SMALLEST = 1000000  # Smallest unit divisor

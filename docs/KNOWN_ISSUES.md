@@ -29,20 +29,13 @@ mainnet rehearsal's short chain, 2–4 s). Closing it needs the container's exit
 137 is a kill (out of memory), 139 a segfault. More than one validator would keep the chain
 going through one node's restart.
 
-## OPEN — Perps settled in QRDX count one QRDX as one dollar
-
-**Severity: high for a QRDX-settled mainnet; none for the testnet's purpose.** Markets are
-quoted in `PERP_QUOTE` (USD) and margined in `PERP_COLLATERAL_TOKEN`; the clearinghouse treats
-one unit of collateral as one unit of the quote (docs/PERPS_CLEARINGHOUSE.md, Hyperliquid's USDC
-model — the project's decision was a USD stablecoin on mainnet). With QRDX as the settlement
-asset (the testnet's default), a BTC-USD position's dollar PnL is paid as that many QRDX, its
-margin is counted in QRDX as dollars, and QRDX's own price moves nobody's equity. The settlement
-asset is chosen per network in the chain spec; it cannot change on a running network (every
-margin account holds the old one). QRDX-settled markets on mainnet need one of: markets quoted
-in QRDX (BTC-QRDX, priced BTC/USD ÷ QRDX/USD from validator votes or QRDX's on-chain spot pool
-against a bridged stablecoin), or a margin engine that values collateral at its USD price.
-Per-market settlement assets (a market chosen to settle in QRDX or in a stablecoin, as
-Hyperliquid's builder markets do) need the clearinghouse split into one per settlement asset.
+Since 2026-12-10 the node records how each run ended and says so after the restart, from outside
+(qrdx/node/run_record.py; docs/RUNBOOK.md, "A node that restarts on its own"): `/healthz`'s
+`previous_run` is `clean`, `exception` (quoted), `crashed` (a native crash's report kept beside
+the database) or `killed` — with its own memory against the container's limit at its last
+heartbeat, which points at the OOM killer when near it. Once the testnet runs this release, the
+next restart names its cause on `https://test.qrdx.org/healthz`. (On 2026-12-10 the node had been
+up 2¼ hours, longer than any gap seen on 12-08; it ran a build from before 12-08's fixes.)
 
 ## OPEN — An unexplained cluster of crashes on 2026-11-09
 
@@ -104,6 +97,26 @@ count of writes to `blocks` and rollbacks is unchanged (qrdx/chain_index.py). Th
 the node's database is written only through its own connection; a snapshot is restored before
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
+
+## FIXED — Perps settled in QRDX counted one QRDX as one dollar
+
+**Severity: high for a QRDX-settled network.** Found 2026-12-08; the user decided 2026-12-10:
+perps settle in USD. The clearinghouse counts one unit of collateral as one dollar (Hyperliquid's
+USDC model). Settled in QRDX — the public testnet's genesis — a BTC-USD position's dollar profit
+was paid as that many QRDX, its margin counted QRDX as dollars, and QRDX's own price moved no
+one's equity. Fixed (docs/PERPS_CLEARINGHOUSE.md §8b):
+
+* **Mainnet** settles in USDC bridged from Ethereum: `ceremony init` writes it, with mint limits,
+  and the build refuses mainnet settling in anything the bridge does not carry and may not mint.
+  No new real network may settle in QRDX (the ceremony and docker/genesis-init.py refuse it).
+* **A running network switches by a fork** (`PERP_COLLATERAL_TOKEN` is now a parameter a fork
+  changes, once, from QRDX or none to a token that is not bridged): at the end of the first block
+  from the fork's height in which the token exists, the QRDX backing the margin is burned and as
+  much of the token issued in its place. Every account, position and order stays as it was — the
+  numbers were always dollars; a token perp, priced in the settlement asset, is closed at its
+  mark and priced afresh. Tests: tests/test_usd_settlement.py (forward ≡ rebuild across the
+  switch); live: `integration_tests/upgrade_rehearsal.py --fork usd`. The public testnet's steps:
+  docs/RUNBOOK.md, "Switching the public testnet's perps to USD".
 
 ## FIXED — Keys that signed a second history went unpunished; proofs rode every block forever (2026-12-09)
 
@@ -1022,10 +1035,11 @@ funding paid none (caught by S19's funding check). The duplicate is gone and
   of the stake attest its lockbox deposit, through a mint authority no key controls, and records
   burns for the lockbox's custodian to release. What remains is not code: the lockbox
   (`contracts/bridge/QRDXLockbox.sol`) audited and deployed, a custodian chosen (a multisig —
-  the source chains cannot verify Dilithium, so releases are its act), and mainnet's chain spec
-  listing the asset (`BRIDGE_ASSETS`) and settling perps in it (`PERP_COLLATERAL_TOKEN`). Until
-  then the default (unset) collateral refuses deposits; the testnet deploys a test token.
-  Native-QRDX settlement remains for development only. The older bridge scaffolding in
+  the source chains cannot verify Dilithium, so releases are its act). Mainnet's chain spec
+  lists the asset and settles perps in it: `ceremony init` writes USDC from Ethereum
+  (`BRIDGE_ASSETS`, `PERP_COLLATERAL_TOKEN`, `BRIDGE_MINT_LIMITS`). Native-QRDX settlement
+  remains for development only; the public testnet switches to a test USD token by a fork
+  (docs/PERPS_CLEARINGHOUSE.md §8b). The older bridge scaffolding in
   `qrdx/bridge/` is not part of it and could not have been: its `BridgeMinter`
   (`qrdx/bridge/shielding.py`) only tallies totals in memory, and its Ethereum lock-event scan
   matches a sha256 topic (Ethereum uses keccak) and never decodes the amount or recipient. It
@@ -1081,12 +1095,14 @@ verifies until maintainers register.
 2. Apply the GitHub settings listed there: branch protection, a `v*` tag ruleset, and a public
    GHCR package.
 
-Two other blockers are resolved, pending your next commit:
+Two other blockers are resolved and committed:
 
-- **The `dvm` gitlink.** An undeclared submodule broke every fresh clone. Its removal and the
-  `.gitignore` entry are staged.
-- **The py-evm change.** The change the tests ran against is committed as py-evm `ffe59501` and
-  pushed to `qrdx-org/py-evm` (`denaro`). The new submodule pointer is staged.
+- **The `dvm` gitlink.** An undeclared submodule broke every fresh clone; it is gone.
+- **The py-evm change.** The change the tests ran against is py-evm `ffe59501`, pushed to
+  `qrdx-org/py-evm` (`denaro`), and the submodule points at it.
+
+The first release's notes and version are ready: `changelogs/2026/12/2026-12-10-release(3.1.0).md`,
+`NODE_VERSION` and `pyproject.toml` at 3.1.0.
 
 A CI simulation (a fresh clone of a commit of the current tree, py-evm fetched from GitHub)
 reproduced the following:
@@ -1103,7 +1119,9 @@ can't (`chain_spec.QRDX_NETWORKS`). But an id is only "ours" once it is register
 signed transaction is bound to it, so another chain taking 762 would make keys used on both
 replayable.
 
-**To close:** submit `eip155-762.json` and `eip155-7620.json` to ethereum-lists/chains.
+**To close:** submit the entries prepared in `release/chain-registry/` (`eip155-762.json`,
+`eip155-7620.json`; its README says how) to ethereum-lists/chains. Checked again 2026-12-10:
+neither id, nor the short names `qrdx` and `tqrdx`, is taken.
 
 ## OPEN — New trading features await review of their defaults and an audit
 
