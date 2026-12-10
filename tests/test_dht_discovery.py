@@ -697,10 +697,10 @@ class TestDNSSeedDiscovery:
         assert result is None
 
     def test_parse_signed_txt_record(self, pq_keypair):
-        from qrdx.p2p.dns_seeds import DNSSeedDiscovery, SeedOperator
+        from qrdx.p2p.dns_seeds import DNSSeedDiscovery, SeedOperator, record_message
         sk, pk = pq_keypair
         nodes_csv = 'dilithium3@qx1a2b3c4d5e6f7890abcdef1234567890abcdef12@node1.qrdx.org:30303'
-        message = f'v=qrdx1 nodes={nodes_csv}'.encode()
+        message = record_message(nodes_csv, 'qrdx-testnet')
 
         for algo in ('ML-DSA-65', 'Dilithium3'):
             try:
@@ -720,6 +720,7 @@ class TestDNSSeedDiscovery:
             seed_domains=['seeds.qrdx.org'],
             trusted_operators=[op],
             require_signatures=True,
+            network='qrdx-testnet',
         )
         result = disc._parse_txt_record('seeds.qrdx.org', record)
         assert result is not None
@@ -822,6 +823,126 @@ class TestDNSSeedDiscovery:
         assert op.public_key_bytes == bytes.fromhex('ab' * 100)
 
 
+class TestDNSSeedRecords:
+    """A seed record counts only when the key pinned for its domain signed it for this
+    network, however it reaches the node (one TXT value split across 255-byte strings)."""
+
+    NET = 'qrdx-testnet'
+    NODES = ['https://node1.example.org', 'https://node2.example.org:3007']
+
+    @pytest.fixture
+    def operator(self):
+        from qrdx.crypto.pq.dilithium import PQPrivateKey
+        from qrdx.wallet_v2 import PQWallet
+        return PQWallet(PQPrivateKey.generate())
+
+    def _disc(self, wallet=None, address=None, network=NET):
+        from qrdx.p2p.dns_seeds import DNSSeedDiscovery, SeedOperator
+        ops = [] if wallet is None and address is None else [SeedOperator(
+            domain='seeds.example.org', address=address or wallet.address)]
+        return DNSSeedDiscovery(seed_domains=['seeds.example.org'], trusted_operators=ops,
+                                network=network)
+
+    def test_a_record_signed_by_the_pinned_key_counts(self, operator):
+        from qrdx.p2p.dns_seeds import sign_record
+        record = sign_record(operator, self.NODES, self.NET)
+        result = self._disc(operator)._parse_txt_record('seeds.example.org', record)
+        assert result is not None and result.signature_valid
+        assert result.nodes == self.NODES
+
+    def test_a_self_signed_record_for_an_unpinned_domain_is_refused(self, operator):
+        """Whoever controls a domain (or answers for it) can sign with a key of their own:
+        the key a record carries proves nothing."""
+        from qrdx.p2p.dns_seeds import sign_record
+        record = sign_record(operator, self.NODES, self.NET)
+        assert self._disc()._parse_txt_record('seeds.example.org', record) is None
+
+    def test_a_record_signed_by_another_key_is_refused(self, operator):
+        from qrdx.crypto.pq.dilithium import PQPrivateKey
+        from qrdx.p2p.dns_seeds import sign_record
+        from qrdx.wallet_v2 import PQWallet
+        other = PQWallet(PQPrivateKey.generate())
+        record = sign_record(other, self.NODES, self.NET)
+        assert self._disc(operator)._parse_txt_record('seeds.example.org', record) is None
+
+    def test_a_record_for_another_network_is_refused(self, operator):
+        from qrdx.p2p.dns_seeds import sign_record
+        record = sign_record(operator, self.NODES, 'qrdx-mainnet')
+        assert self._disc(operator)._parse_txt_record('seeds.example.org', record) is None
+
+    def test_a_changed_node_list_is_refused(self, operator):
+        from qrdx.p2p.dns_seeds import sign_record
+        record = sign_record(operator, self.NODES, self.NET)
+        forged = record.replace('node1.example.org', 'attacker.example.org')
+        assert self._disc(operator)._parse_txt_record('seeds.example.org', forged) is None
+
+    def test_a_record_split_into_dns_strings_is_joined(self, operator):
+        """A signed record is ~10 KB; DNS carries it as 255-byte strings, which `dig +short`
+        prints quoted on one line. The record used to be read with the quotes inside it."""
+        from qrdx.p2p.dns_seeds import sign_record, txt_value, zone_strings
+        record = sign_record(operator, self.NODES, self.NET)
+        line = zone_strings(record)
+        assert len(record) > 5000 and line.count('" "') == len(record) // 255
+        assert all(len(part) <= 255 for part in line[1:-1].split('" "'))
+        assert txt_value(line) == record
+        assert txt_value(f'"{self.NODES[0]}"') == self.NODES[0]
+        assert self._disc(operator)._parse_txt_record('seeds.example.org', txt_value(line))
+
+    @pytest.mark.asyncio
+    async def test_discovery_reads_a_split_record_from_dig(self, operator):
+        from qrdx.p2p.dns_seeds import sign_record, zone_strings
+        record = sign_record(operator, self.NODES, self.NET)
+        disc = self._disc(operator)
+
+        class _Proc:
+            returncode = 0
+
+            async def communicate(self):
+                return (zone_strings(record) + '\n').encode(), b''
+
+        with patch('asyncio.create_subprocess_exec', AsyncMock(return_value=_Proc())):
+            assert await disc.discover() == self.NODES
+
+    def test_sign_record_refuses_bad_node_lists(self, operator):
+        from qrdx.p2p.dns_seeds import MAX_NODES_PER_SEED, sign_record
+        for nodes in ([], ['a b'], ['a,b'], [f'https://n{i}.org' for i in range(MAX_NODES_PER_SEED + 1)]):
+            with pytest.raises(ValueError):
+                sign_record(operator, nodes, self.NET)
+
+    def test_network_operators(self, operator, monkeypatch):
+        from qrdx import chain_spec as cs
+        from qrdx.p2p.dns_seeds import network_operators
+        monkeypatch.setitem(cs.NETWORK_DNS_SEEDS, self.NET, (('seeds.example.org', operator.address),))
+        assert [(o.domain, o.address) for o in network_operators(self.NET, '')] == \
+            [('seeds.example.org', operator.address)]
+        assert network_operators(self.NET, 'none') == []
+        got = network_operators(self.NET, f'A.example.org={operator.address}, b.example.org')
+        assert [(o.domain, o.address) for o in got] == [('a.example.org', operator.address)]
+        assert network_operators('qrdx-nowhere', '') == []
+
+    def test_sign_and_check_from_the_command_line(self, operator, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+        from qrdx.cli import dns_seed as cli
+        from qrdx.validator.keystore import write_keystore
+        ks = tmp_path / 'seed-key.json'
+        write_keystore(operator, 'correct horse battery', ks)
+        monkeypatch.setenv('QRDX_DNS_SEED_PASSWORD', 'correct horse battery')
+        run = CliRunner()
+        r = run.invoke(cli.cli, ['sign', str(ks), *self.NODES, '--network', self.NET,
+                                 '--domain', 'seeds.example.org'])
+        assert r.exit_code == 0, r.output
+        zone = [line for line in r.output.splitlines() if line.startswith('"')][0]
+        (tmp_path / 'record.txt').write_text(zone)
+        r = run.invoke(cli.cli, ['check', 'seeds.example.org', '--network', self.NET,
+                                 '--operator', operator.address,
+                                 '--record', str(tmp_path / 'record.txt')])
+        assert r.exit_code == 0 and self.NODES[1] in r.output, r.output
+        r = run.invoke(cli.cli, ['check', 'seeds.example.org', '--network', 'qrdx-mainnet',
+                                 '--operator', operator.address,
+                                 '--record', str(tmp_path / 'record.txt')])
+        assert r.exit_code == 1
+
+
 # ============================================================================
 # 2.4 — Bootstrap Decentralization Tests
 # ============================================================================
@@ -836,8 +957,14 @@ class TestBootstrapDecentralization:
             assert 'localhost' not in node_url
 
     def test_multiple_bootstrap_nodes(self):
-        from qrdx.constants import BOOTSTRAP_NODES
-        assert len(BOOTSTRAP_NODES) >= 3
+        """A network launches with several seeds (chain_spec.NETWORK_SEEDS): mainnet's are
+        listed by the release that pins its genesis, and that release needs at least three."""
+        from qrdx import chain_spec as cs
+        for network, seeds in cs.NETWORK_SEEDS.items():
+            assert len(set(seeds)) == len(seeds), network
+            assert all(s.startswith("https://") for s in seeds), network
+        if cs.MAINNET_NETWORK_NAME in cs.PINNED_NETWORKS:
+            assert len(cs.NETWORK_SEEDS[cs.MAINNET_NETWORK_NAME]) >= 3
 
     def test_bootstrap_nodes_are_distinct(self):
         from qrdx.constants import BOOTSTRAP_NODES
@@ -857,27 +984,32 @@ class TestBootstrapDecentralization:
 
         for i in range(30):
             _add_direct(rt, make_entry(host=_diverse_ip(i)))
+        # Random node ids: a k-bucket holds 20, and about half of random ids share the top
+        # bucket, so occasionally fewer than 30 are kept. What must hold is that a restarted
+        # node gets back exactly the table it saved.
+        assert rt.total_nodes >= 10
         rt.save()
 
         rt2 = RoutingTable.load(local_node.node_id, str(tmp_path))
-        assert rt2.total_nodes == 30
+        assert rt2.total_nodes == rt.total_nodes
 
         target = secrets.token_bytes(20)
         closest = rt2.find_closest(target, count=10)
         assert len(closest) == 10
 
     def test_dns_seeds_multiple_operators(self):
-        from qrdx.p2p.dns_seeds import DNSSeedDiscovery, SeedOperator, DEFAULT_DNS_SEEDS, MIN_SEED_OPERATORS
-        assert len(DEFAULT_DNS_SEEDS) >= MIN_SEED_OPERATORS
-
-        disc = DNSSeedDiscovery()
-        for i, domain in enumerate(DEFAULT_DNS_SEEDS):
-            disc.add_trusted_operator(SeedOperator(
-                domain=domain,
-                public_key_hex='ab' * 100,
-                organization=f'Org-{i}',
-            ))
-        assert disc.trusted_operator_count == len(DEFAULT_DNS_SEEDS)
+        """Each network's DNS seeds name the operator key that signs each (no domain is asked
+        without one), from distinct operators; mainnet's release lists at least two."""
+        from qrdx import chain_spec as cs
+        from qrdx.p2p.dns_seeds import DEFAULT_DNS_SEEDS, MIN_SEED_OPERATORS
+        assert DEFAULT_DNS_SEEDS == []
+        for network, seeds in cs.NETWORK_DNS_SEEDS.items():
+            domains = [d for d, _ in seeds]
+            assert len(set(domains)) == len(domains), network
+            assert all(a.lower().startswith('0xpq') for _, a in seeds), network
+            assert len({a.lower() for _, a in seeds}) == len(seeds), network
+        if cs.MAINNET_NETWORK_NAME in cs.PINNED_NETWORKS and cs.NETWORK_DNS_SEEDS[cs.MAINNET_NETWORK_NAME]:
+            assert len(cs.NETWORK_DNS_SEEDS[cs.MAINNET_NETWORK_NAME]) >= MIN_SEED_OPERATORS
 
     def test_fallback_chain(self):
         from qrdx.p2p.dns_seeds import DNSSeedDiscovery
@@ -1004,12 +1136,12 @@ class TestNoStubs:
             assert response.type is not None
 
     def test_dns_seeds_use_real_dilithium_verification(self, pq_keypair):
-        from qrdx.p2p.dns_seeds import DNSSeedDiscovery
+        from qrdx.p2p.dns_seeds import DNSSeedDiscovery, SeedOperator, record_message
         sk, pk = pq_keypair
-        disc = DNSSeedDiscovery(require_signatures=False)
+        disc = DNSSeedDiscovery(require_signatures=False, network='qrdx-testnet')
 
         nodes_csv = 'test@qx0000@host:30303'
-        message = f'v=qrdx1 nodes={nodes_csv}'.encode()
+        message = record_message(nodes_csv, 'qrdx-testnet')
 
         for algo in ('ML-DSA-65', 'Dilithium3'):
             try:
@@ -1019,10 +1151,18 @@ class TestNoStubs:
             except Exception:
                 continue
 
+        # A real signature, but no key pinned for the domain: anyone can sign with their own.
+        assert disc._verify_signature(
+            'seeds.qrdx.org', 'qrdx1', nodes_csv, sig.hex(), pk.hex()
+        ) is False
+        disc.add_trusted_operator(SeedOperator(domain='seeds.qrdx.org', public_key_hex=pk.hex()))
         valid = disc._verify_signature(
             'seeds.qrdx.org', 'qrdx1', nodes_csv, sig.hex(), pk.hex()
         )
         assert valid is True
+        assert disc._verify_signature(
+            'seeds.qrdx.org', 'qrdx1', nodes_csv + ',x@y@z:1', sig.hex(), pk.hex()
+        ) is False
 
     def test_no_hardcoded_network_fallback(self):
         from qrdx.constants import BOOTSTRAP_NODES, DENARO_BOOTSTRAP_NODE

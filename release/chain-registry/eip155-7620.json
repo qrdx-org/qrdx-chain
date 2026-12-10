@@ -1,0 +1,16 @@
+{
+  "name": "QRDX Testnet",
+  "chain": "QRDX",
+  "rpc": ["https://test.qrdx.org/rpc"],
+  "faucets": [],
+  "nativeCurrency": {
+    "name": "Testnet QRDX",
+    "symbol": "tQRDX",
+    "decimals": 18
+  },
+  "infoURL": "https://qrdx.org",
+  "shortName": "tqrdx",
+  "chainId": 7620,
+  "networkId": 7620,
+  "slip44": 1
+}
