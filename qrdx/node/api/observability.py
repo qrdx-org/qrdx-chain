@@ -34,12 +34,17 @@ logger = get_logger(__name__)
 
 @app.get("/healthz")
 async def healthz():
-    """Liveness probe — the process is up and serving. Always 200."""
+    """Liveness probe — the process is up and serving. Always 200. ``previous_run``: how the
+    node's last run ended (qrdx/node/run_record.py) — "clean", "exception", "exit", or
+    "killed"/"crashed" without a word of its own, with what its record says of why."""
+    from qrdx.node import run_record
+
     return {
         "status": "ok",
         "version": NODE_VERSION,
         "build": _build_info(),
         "uptime_s": round(time.time() - _node.startup_time, 1),
+        **run_record.summary(),
     }
 
 
@@ -111,6 +116,25 @@ async def metrics_endpoint():
     try:
         METRICS.set("qrdx_uptime_seconds", round(time.time() - _node.startup_time, 1))
         METRICS.set("qrdx_streaming_enabled", 1 if _node.STREAMING_ENABLED else 0)
+    except Exception:
+        pass
+    try:
+        # How the last run ended (qrdx/node/run_record.py): a restart's cause, from outside.
+        from qrdx.node import run_record
+
+        info = run_record.summary()
+        METRICS.set("qrdx_unclean_exits_total", info["unclean_exits"])
+        prev = info["previous_run"]
+        if prev is not None:
+            METRICS.set("qrdx_previous_run", 1, {"how": prev["how"]})
+            METRICS.set("qrdx_previous_run_clean", 1 if prev["how"] == "clean" else 0)
+            METRICS.set("qrdx_previous_run_uptime_seconds", prev["uptime_s"])
+            for key in ("peak_anon_bytes", "memory_limit_bytes"):
+                if prev.get(key):
+                    METRICS.set(f"qrdx_previous_run_{key}", prev[key])
+        limit = run_record.memory().get("memory_limit_bytes")
+        if limit:
+            METRICS.set("qrdx_memory_limit_bytes", limit)
     except Exception:
         pass
     try:

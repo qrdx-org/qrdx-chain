@@ -619,6 +619,12 @@ async def startup():
 
     # Ensure the database directory exists
     os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else ".", exist_ok=True)
+    # How the last run ended (a kill or a crash leaves nothing in the log), and this run's record
+    # of itself for the next start (qrdx/node/run_record.py).
+    from . import run_record
+
+    run_record.begin(db_path, NODE_VERSION)
+    app.state.run_record_task = asyncio.create_task(run_record.heartbeat_loop())
 
     clock.mark("identity")
     db = await Database.create(db_path=db_path)
@@ -1187,6 +1193,12 @@ async def startup():
 @app.on_event("shutdown")
 async def shutdown():
     """Clean shutdown"""
+    from . import run_record
+
+    run_record.stopped("clean", "shut down")
+    task = getattr(app.state, "run_record_task", None)
+    if task is not None:
+        task.cancel()
     _netd.stop()
     # Stop Kademlia DHT (persists routing table to disk)
     if dht_discovery is not None:
