@@ -53,8 +53,8 @@ def _op_create_market(self: ExchangeStateManager, tx: ExchangeTransaction) -> Ex
     (PERP_GENESIS_MARKETS) or by governance (``list_market``), never here.
 
     ``max_leverage`` is at most (and defaults to) PERP_SPOT_MAX_LEVERAGE; ``sz_decimals``
-    sets the order grid. With the fee gate on, the lister burns PERP_MARKET_LISTING_FEE QRDX:
-    a market costs every node work in every block. ``liquidity`` (at least
+    sets the order grid. Listing costs gas only: what bounds the number of markets (each costs
+    every node work in every block) is the capital a lister keeps in them. ``liquidity`` (at least
     PERP_MARKET_MIN_LIQUIDITY of the lister's perps collateral) seeds the market's liquidity
     vault, which the protocol quotes on its book; ``liquidity_profit_share`` (default 10 %)
     is the lister's cut of others' gains in it. The lister's shares are locked for
@@ -101,15 +101,6 @@ def _op_create_market(self: ExchangeStateManager, tx: ExchangeTransaction) -> Ex
             error=f"a market is listed with at least {constants.PERP_MARKET_MIN_LIQUIDITY} "
             "of liquidity (perps collateral) for its book",
         )
-    fee = Decimal(constants.PERP_MARKET_LISTING_FEE) if self.enforce_fees else ZERO
-    if fee > 0:
-        avail = self.available_balance(tx.sender)  # less this transaction's gas reservation
-        if avail is None or avail < fee:
-            return ExchangeExecResult(
-                success=False,
-                error=f"insufficient QRDX for the market listing fee: need {fee}, "
-                f"available {avail}",
-            )
     try:
         market = self.clearinghouse.create_market(
             token,
@@ -137,9 +128,6 @@ def _op_create_market(self: ExchangeStateManager, tx: ExchangeTransaction) -> Ex
         except (ClearinghouseError, ValueError, ArithmeticError) as e:
             return ExchangeExecResult(success=False, error=str(e))
         data["liquidity_vault"] = vault
-    if fee > 0:
-        self._record_balance_delta(tx.sender, -fee)  # burned
-        data["listing_fee"] = str(fee)
     return ExchangeExecResult(
         success=True, gas_used=EXCHANGE_GAS_COSTS[ExchangeOpType.CREATE_MARKET], data=data
     )

@@ -713,21 +713,19 @@ def vault_withdraw_cmd(wallet_file, shares, node, wait, yes):
 def create_market_cmd(wallet_file, token, liquidity, max_leverage, sz_decimals, node, wait, yes):
     """List the perp of the on-chain TOKEN, by its address (docs/HYPERLIQUID_PARITY.md 13). It is
     priced off the token's own spot market, so the token needs pools to the settlement asset with
-    enough history and depth. Listing burns PERP_MARKET_LISTING_FEE QRDX and seeds the market's
-    liquidity vault with LIQUIDITY of your perps collateral. Perps priced by the validators
+    enough history and depth. Listing costs gas only; it seeds the market's liquidity vault with
+    LIQUIDITY of your perps collateral (locked for PERP_MARKET_LIQUIDITY_LOCKUP_SECONDS). Perps priced by the validators
     (BTC, ETH, ...) are listed at genesis or by governance (``list_market``), never here.
 
     TOKEN naming a market that is listed without a book (BTC, or BTC-USD-PERP) seeds its
     liquidity vault instead: your LIQUIDITY makes its book (docs/TRADING_FEATURES.md §14)."""
-    from ..constants import PERP_MARKET_LISTING_FEE
-
     params = {"token": token, "liquidity": str(Decimal(liquidity))}
     if max_leverage:
         params["max_leverage"] = str(Decimal(max_leverage))
     if sz_decimals is not None:
         params["sz_decimals"] = sz_decimals
     what = (
-        f"List the perp of {token} (burns {PERP_MARKET_LISTING_FEE} QRDX), or seed the book of "
+        f"List the perp of {token}, or seed the book of "
         f"the listed market {token} with {liquidity} of your perps collateral"
     )
     _send(node, wallet_file, "CREATE_MARKET", params, what, wait, yes)

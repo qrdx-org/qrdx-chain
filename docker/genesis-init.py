@@ -61,6 +61,11 @@ Environment
   QRDX_PERP_COLLATERAL_TOKEN    [empty: none yet; mainnet: USDC bridged from Ethereum] the USD
                                 token perps settle in, by address — never QRDX on a real network
                                 (docs/PERPS_CLEARINGHOUSE.md, "Settling in USD")
+  QRDX_PERP_COLLATERAL_ISSUER   instead of the token's address: the wallet that will deploy it.
+                                Perps then settle in the token this address's FIRST exchange
+                                transaction deploys, a TOKEN_DEPLOY of QRDX_PERP_COLLATERAL_SYMBOL
+                                [tUSD] — its address is known before it exists (a testnet's USD:
+                                docs/RUNBOOK.md, "A new public testnet")
   QRDX_VALIDATOR_ENABLED        must be true — a genesis node has to propose
   QRDX_VALIDATOR_WALLET         [/app/data/validator/validator.json]
   QRDX_GENESIS_DELAY            [0] seconds from now to the chain's first slot (a chain other
@@ -99,6 +104,8 @@ NETWORK_NAME = os.getenv("QRDX_NETWORK_NAME", "").strip()
 VALIDATOR_ENABLED = os.getenv("QRDX_VALIDATOR_ENABLED", "false").lower() in TRUTHY
 WALLET_PATH = Path(os.getenv("QRDX_VALIDATOR_WALLET") or "/app/data/validator/validator.json")
 GENESIS_DELAY_RAW = os.getenv("QRDX_GENESIS_DELAY", "0").strip() or "0"
+COLLATERAL_ISSUER = os.getenv("QRDX_PERP_COLLATERAL_ISSUER", "").strip()
+COLLATERAL_SYMBOL = os.getenv("QRDX_PERP_COLLATERAL_SYMBOL", "").strip() or "tUSD"
 
 
 def parse_amount(raw: str, what: str) -> Decimal:
@@ -109,6 +116,21 @@ def parse_amount(raw: str, what: str) -> Decimal:
     if not amount.is_finite() or amount <= 0:
         raise ValueError(f"{what}: {raw!r} must be a positive amount")
     return Decimal(format(amount, "f"))  # "1e9" -> 1000000000, as the genesis file records it
+
+
+def collateral_of_issuer(issuer: str, symbol: str) -> str:
+    """The address of the token ``issuer``'s first exchange transaction deploys, a TOKEN_DEPLOY
+    of ``symbol``: a token address derives from its deployer, the deploy's nonce and the
+    symbol (qrdx/exchange/handlers/tokens.py), so it is known before the token exists."""
+    from qrdx.chain_spec import deployed_token_address
+    from qrdx.crypto.address import is_checksum_address, is_valid_address
+
+    if not is_valid_address(issuer) or not is_checksum_address(issuer):
+        raise ValueError(
+            f"QRDX_PERP_COLLATERAL_ISSUER {issuer!r} is not a QRDX address as its wallet writes "
+            "it (checksummed): the token's address derives from that exact spelling"
+        )
+    return deployed_token_address(issuer, 0, symbol)
 
 
 def parse_allocations(raw: str) -> dict:
@@ -279,7 +301,23 @@ def main() -> int:
     network = NETWORK_NAME or cs.QRDX_NETWORKS.get(chain_id, "qrdx-mainnet")
     try:
         params = cs.params_from_environment()
-        if network == cs.MAINNET_NETWORK_NAME:
+        if COLLATERAL_ISSUER:
+            if os.environ.get(cs.PARAMS["PERP_COLLATERAL_TOKEN"].env, "").strip():
+                log.error("set QRDX_PERP_COLLATERAL_TOKEN or QRDX_PERP_COLLATERAL_ISSUER, not both")
+                return 1
+            try:
+                params["PERP_COLLATERAL_TOKEN"] = collateral_of_issuer(
+                    COLLATERAL_ISSUER, COLLATERAL_SYMBOL
+                )
+            except ValueError as e:
+                log.error("%s", e)
+                return 1
+            log.info(
+                "perps settle in %s: the %s that %s deploys as its FIRST exchange transaction "
+                "(send it nothing else on the exchange before: docs/RUNBOOK.md)",
+                params["PERP_COLLATERAL_TOKEN"], COLLATERAL_SYMBOL, COLLATERAL_ISSUER,
+            )
+        elif network == cs.MAINNET_NETWORK_NAME:
             # Mainnet settles perps in USDC bridged from Ethereum unless this environment says
             # otherwise (chain_spec.MAINNET_SETTLEMENT_PARAMS; `ceremony init` writes the same).
             for name, value in cs.MAINNET_SETTLEMENT_PARAMS.items():

@@ -116,7 +116,7 @@ one's equity. Fixed (docs/PERPS_CLEARINGHOUSE.md §8b):
   numbers were always dollars; a token perp, priced in the settlement asset, is closed at its
   mark and priced afresh. Tests: tests/test_usd_settlement.py (forward ≡ rebuild across the
   switch); live: `integration_tests/upgrade_rehearsal.py --fork usd`. The public testnet's steps:
-  docs/RUNBOOK.md, "Switching the public testnet's perps to USD".
+  docs/RUNBOOK.md, "A new public testnet" (or, without a new genesis, "Switching a running network's perps to USD").
 
 ## FIXED — Keys that signed a second history went unpunished; proofs rode every block forever (2026-12-09)
 
@@ -1070,9 +1070,10 @@ funding paid none (caught by S19's funding check). The duplicate is gone and
   through mark (it held the positions until it fell under maintenance itself).
 * **Funding after a halt** pays every interval the halt spanned, those with no block in them at
   the interest-only rate (one interval used to be paid).
-* **Market listing is not free:** `CREATE_MARKET` burns `PERP_MARKET_LISTING_FEE` QRDX (a
-  chain-spec parameter, default 1,000). Every market costs every node work in every block and a
-  place in the validators' votes; it cost only gas.
+* **Market listing was not bounded:** it cost only gas. It then burned `PERP_MARKET_LISTING_FEE`
+  QRDX; since 2026-12-10 it costs gas again (creating things costs gas only, docs/TOKENOMICS.md),
+  and what bounds the markets is capital their listers lock in them
+  (`PERP_MARKET_MIN_LIQUIDITY`, and the spot market's depth).
 * Found on the way: **placing a perp order walked every resting order in the market** to prune
   finished ones (most of its cost: 1.9 ms at 10,000 orders, now 0.3 ms), and derived indexes
   re-read every change since the last commitment on each sync. Both now touch only what changed.

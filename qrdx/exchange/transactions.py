@@ -675,7 +675,7 @@ class ExchangeTransaction:
                     raise ValueError(f"TOKEN_TRANSFER missing param: {key}")
 
         elif op == ExchangeOpType.CREATE_POOL:
-            for key in ("token0", "token1", "fee_tier", "pool_type", "stake_amount"):
+            for key in ("token0", "token1", "fee_tier"):  # (pool_type, stake_amount: optional)
                 if key not in p:
                     raise ValueError(f"CREATE_POOL missing param: {key}")
             if "initial_sqrt_price" not in p and "initial_price" not in p:

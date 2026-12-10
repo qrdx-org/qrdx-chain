@@ -159,10 +159,57 @@ all releases until explained.
 The quantum-emergency protocol is on (QUANTUM_MIGRATION.md): ECDSA keys no longer sign and the
 bridge has stopped. Recovery is a protocol upgrade, coordinated by the validators.
 
-### Switching the public testnet's perps to USD
+### A new public testnet
 
-The public testnet settles perps in QRDX (its genesis predates USD settlement:
-docs/PERPS_CLEARINGHOUSE.md §8b). It switches by a fork, with no new genesis. On the docker
+A new genesis takes every rule of the release it is made with: creating things costs gas only,
+perps settle in USD from the first block. No older database or genesis file runs on it. On the
+docker tunnel node, with `C="docker compose -f docker/docker-compose.tunnel.yml"`:
+
+1. **A wallet for the testnet's USD**, used for nothing else: perps settle in the token its
+   FIRST exchange transaction deploys, and the genesis names that token's address before it
+   exists (an address derives from its deployer, the deploy's nonce and the symbol).
+
+   ```bash
+   qrdx-wallet create --type pq --name "tUSD issuer" -o tusd-issuer.json
+   ```
+
+2. **The environment** (`.env` beside the compose file): the issuer, and QRDX for its gas
+   (an allocation is not a transaction: its nonce stays 0).
+
+   ```bash
+   QRDX_CHAIN_ID=7620
+   QRDX_PERP_COLLATERAL_ISSUER=<the issuer's address, as its wallet writes it>
+   QRDX_GENESIS_ALLOCATIONS=<faucet address>:1000000000,<the issuer's address>:100
+   ```
+
+3. **The new chain**, keeping the validator's key and identity (the old chain moves to
+   `/app/data/retired/` on the volume):
+
+   ```bash
+   $C build && $C stop node
+   $C run --rm genesis-init --regenesis     # logs "perps settle in 0x…: the tUSD that … deploys"
+   $C up -d
+   ```
+
+4. **Deploy the USD**, the issuer's first exchange transaction (no transfer fee, not pausable,
+   no cap; the issuer is its mint authority, as the faucet hands out QRDX):
+
+   ```bash
+   qrdx-wallet token deploy tusd-issuer.json "Testnet USD" tUSD --decimals 6 \
+       --mint-authority self --node https://test.qrdx.org --wait
+   ```
+
+   Its `token_address` is the address genesis-init logged; `perp_getSettlement` now names
+   `tUSD`. Hand it out with `qrdx-wallet token mint tusd-issuer.json <token> <amount> --to <address>`.
+   If anything else went first, the token is at another address and perps have no collateral:
+   that chain needs a new genesis.
+5. **Every other node** needs the new `genesis_config.json` and an empty database; a node on the
+   old chain refuses the new one (its genesis is in every signature's domain).
+
+### Switching a running network's perps to USD
+
+A network whose genesis settles perps in QRDX (made before USD settlement:
+docs/PERPS_CLEARINGHOUSE.md §8b) switches by a fork, with no new genesis. On the docker
 tunnel node, with `C="docker compose -f docker/docker-compose.tunnel.yml"` and the stack's usual
 environment (as PROTOCOL_UPGRADES.md §8):
 

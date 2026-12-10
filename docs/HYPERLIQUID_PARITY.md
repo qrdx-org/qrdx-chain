@@ -361,8 +361,8 @@ sz_decimals?, liquidity_profit_share?}`:
 - The token needs a spot market to read: a path of pools to the settlement asset, each with
   `SPOT_ORACLE_TWAP_SECONDS` of price history, and `SPOT_ORACLE_MIN_DEPTH` of depth.
 - The maximum leverage is at most, and by default, `PERP_SPOT_MAX_LEVERAGE` (10).
-- As for any listing: the listing fee is burned, and `liquidity` seeds the market's liquidity
-  vault (docs/TRADING_FEATURES.md §14).
+- Listing costs gas only; `liquidity` seeds the market's liquidity vault
+  (docs/TRADING_FEATURES.md §14).
 - Not the settlement asset itself: settling in QRDX, QRDX has no price in itself.
 - A contract may list one through the write precompile (section 7).
 

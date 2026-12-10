@@ -60,10 +60,18 @@ That is 1.5–3 % inflation a year.
 
 **Burned:**
 - gas outside the free trading lane, EVM and exchange;
-- perp listing fees;
 - ticker auctions;
-- subsidized pools' stakes;
+- stakes a creator chose to lock in a subsidized pool;
 - slashed validator stakes.
+
+**Creating things costs gas only** (decided 2026-12-10). A token, an NFT collection, a pool, a
+token perp or a vault costs its creator the gas of the transaction that creates it: no stake, no
+burn, no listing fee. A pool's `stake_amount` is optional (0); a creator may lock QRDX in it,
+returned when the pool is removed. What bounds the number of token perps (each costs every node
+work in every block) is capital the lister keeps, not a fee: `PERP_MARKET_MIN_LIQUIDITY` locked in
+the market's liquidity vault for `PERP_MARKET_LIQUIDITY_LOCKUP_SECONDS`, and a spot market
+`SPOT_ORACLE_MIN_DEPTH` deep. Names are not creation: a ticker is bought at its auction and a QNS
+name rented by the year, so that the good ones are not all taken for the price of gas.
 
 **Paid out:**
 - QNS fees, to the treasury;
@@ -122,9 +130,9 @@ trading operation that would go free, and the floor otherwise.
 | Most effective stake per validator (1 % of supply) | `MAX_EFFECTIVE_STAKE` | 1,000,000 | **100,000** | $40M |
 | Veto threshold (10 % of supply) | `GOV_VETO_THRESHOLD_QRDX` | 10,000,000 | **1,000,000** | $400M |
 | Smallest delegation | `STAKE_MIN_DELEGATION` | 1 | **0.01** | $4 |
-| AMM pool stake: standard / bootstrap / institutional | `EXCHANGE_POOL_STAKE_*` | 10,000 / 25,000 / 100,000 | **25 / 50 / 250** | $10k / $20k / $100k |
-| Subsidized pool burn | `EXCHANGE_POOL_BURN_SUBSIDIZED` | 5,000 | **10** | $4,000 |
-| Perp listing fee | `PERP_MARKET_LISTING_FEE` | 1,000 | **25** | $10,000 |
+| AMM pool stake: standard / bootstrap / institutional | (removed 2026-12-10) | 10,000 / 25,000 / 100,000 | **none: gas only** | — |
+| Subsidized pool burn | (removed 2026-12-10) | 5,000 | **none: gas only** | — |
+| Perp listing fee | (removed 2026-12-10) | 1,000 | **none: gas only** | — |
 | Ticker auction: opening / floor | `TICKER_OPENING_PRICE` / `TICKER_MIN_PRICE` | 10,000 / 500 | **250 / 25** | $100k / $10k |
 | QNS, a year: 5+ / 4 / 3 characters | `QNS_PRICE_PER_YEAR` × `qns.price_factor` | 10 flat | **0.0125 / 0.4 / 1.6** | $5 / $160 / $640 |
 | Staking fee discount tiers (5 %…40 %) | `STAKE_FEE_DISCOUNTS` | 10 … 500,000 | **1, 10, 100, 1k, 10k, 50k** | $400 … $20M |

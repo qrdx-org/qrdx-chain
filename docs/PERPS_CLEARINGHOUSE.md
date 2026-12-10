@@ -219,10 +219,11 @@ exchange), so the chain takes it from them:
 
 **Known limits.** The median tolerates a minority of bad voters.
 
-**Listing.** `CREATE_MARKET` burns `PERP_MARKET_LISTING_FEE` QRDX (a chain-spec parameter, 1,000 by
-default) with the fee gate on: every market costs every node work in every block and a place in
-the validators' votes, so listing one must not be nearly free. A market trades only once
-validators price it.
+**Listing.** `CREATE_MARKET` costs gas only (docs/TOKENOMICS.md: creating things costs gas). A
+market costs every node work in every block, so what bounds their number is capital the lister
+keeps in them: `PERP_MARKET_MIN_LIQUIDITY` locked in the market's liquidity vault, and a spot
+market `SPOT_ORACLE_MIN_DEPTH` deep to price it. (Until 2026-12-10 a listing also burned
+`PERP_MARKET_LISTING_FEE` QRDX.) A market trades only once it has a price.
 
 ## 8b. Settling in USD
 
@@ -259,7 +260,7 @@ of profit as one QRDX and counted QRDX margin as dollars.
   the token exists yet). The switch is in the exchange's commitment once made (absent before, so
   a chain that never switches keeps its roots). Live rehearsal:
   `python -m integration_tests.upgrade_rehearsal --fork usd --fork-height 1200`; the public
-  testnet's procedure is in docs/RUNBOOK.md ("Switching the public testnet's perps to USD").
+  testnet's procedure is in docs/RUNBOOK.md ("A new public testnet"; a running network: "Switching a running network's perps to USD").
 
 ## 9. Phases
 

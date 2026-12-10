@@ -1,8 +1,8 @@
 """
-Phase E — CREATE_POOL must debit the creator's real QRDX stake.
+Phase E — a stake CREATE_POOL names must debit the creator's real QRDX.
 
-Pool creation validates ``stake_amount >= the per-type minimum`` but historically
-never DEBITED it, so creating a pool cost nothing. This adds an observe→enforce
+A pool costs gas only; its ``stake_amount`` is optional (default 0). One it names was
+historically never DEBITED. This adds an observe→enforce
 stake debit (mirroring the perp-margin path): the declared stake is checked against
 the creator's pre-loaded available balance and recorded as a negative account_state
 delta (flushed by the async wrapper), held in ``pool.state.stake_amount`` for a future
@@ -97,17 +97,23 @@ def test_enforce_subsidized_burn_debits_stake():
     assert mgr.balance_deltas()[sender] == -Decimal("5000")
 
 
-def test_enforce_below_minimum_stake_still_rejected_by_create():
-    """create_pool's own stake>=minimum validation still applies under enforce (raises →
-    the op surfaces the failure), and no debit is recorded for a failed create."""
+def test_enforce_a_pool_without_a_stake_debits_nothing():
+    """A pool costs gas only (docs/TOKENOMICS.md): a creator naming no stake (or 0) creates it,
+    and no stake is debited."""
+    mgr = ExchangeStateManager()
+    sender = "0xPQ" + "77" * 16
+    mgr.enforce_pool_stake = True
+    mgr.set_available_balance(sender, Decimal("0"))
+    res = mgr._op_create_pool(_pool_tx(sender, stake="0"))
+    assert res.success, res.error
+    assert mgr.balance_deltas() == {}
+
+
+def test_enforce_a_negative_stake_is_refused():
     mgr = ExchangeStateManager()
     sender = "0xPQ" + "77" * 16
     mgr.enforce_pool_stake = True
     mgr.set_available_balance(sender, Decimal("1000000"))
-    # 5 < STANDARD's minimum (25) → create_pool raises inside the op.
-    try:
-        res = mgr._op_create_pool(_pool_tx(sender, stake="5"))
-        assert not res.success
-    except ValueError:
-        pass  # create_pool raised on stake < required
+    res = mgr._op_create_pool(_pool_tx(sender, stake="-5"))
+    assert not res.success
     assert mgr.balance_deltas() == {}, "no debit when the pool was not created"

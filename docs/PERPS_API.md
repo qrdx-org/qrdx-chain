@@ -322,7 +322,7 @@ non-transferable tokens cannot be pooled ([NATIVE_TOKENS.md §7](NATIVE_TOKENS.m
 | `REMOVE_LIQUIDITY` | 3 | `pool_id`, `position_id`, optional `amount` (L; default all, `0` collects fees only). Owner only; pays principal + fees |
 | `PLACE_ORDER` | 5 | `pair` (`tokenA:tokenB`, either order), `side`, `order_type` `limit`, `price`, `amount` (base) — escrowed while it rests |
 | `CANCEL_ORDER` | 6 | `order_id`, `pair` — refunds the escrow |
-| `CREATE_POOL` | 1 | `token0`, `token1`, `fee_tier` (100 \| 500 \| 3000 \| 10000), `pool_type`, `initial_price` (token1 per token0 of the sorted pair), `stake_amount` (QRDX) |
+| `CREATE_POOL` | 1 | `token0`, `token1`, `fee_tier` (100 \| 500 \| 3000 \| 10000), `initial_price` (token1 per token0 of the sorted pair); optional `pool_type` (a label, default `STANDARD`) and `stake_amount` (QRDX the creator locks in the pool, default 0, returned on removal). A pool costs gas only. |
 | `REMOVE_POOL` | 17 | `pool_id` — the creator, once no position remains; refunds the stake, pays out protocol fees |
 | `TOKEN_DEPLOY` / `TOKEN_TRANSFER` | 13 / 14 | `name`, `symbol`, `total_supply`, `decimals`, … / `token_address`, `to`, `amount` — and mint, burn, approvals, authorities and freezing: [NATIVE_TOKENS.md](NATIVE_TOKENS.md) |
 

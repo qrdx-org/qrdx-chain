@@ -337,12 +337,18 @@ def cancel_cmd(wallet_file, token_a, token_b, order_id, node, wait, yes):
     help="Fee tier in hundredths of a basis point",
 )
 @click.option("--price", required=True, help="Initial price: token1 per token0 of the sorted pair")
-@click.option("--stake", default="10000", show_default=True, help="QRDX staked by the creator")
+@click.option(
+    "--stake",
+    default="0",
+    show_default=True,
+    help="QRDX to lock in the pool, returned when you remove it (optional: a pool costs gas only)",
+)
 @node_option
 @wait_option
 @yes_option
 def create_pool_cmd(wallet_file, token0, token1, fee, price, stake, node, wait, yes):
-    """Create an AMM pool (the creator stakes QRDX, refunded on REMOVE_POOL)."""
+    """Create an AMM pool. It costs gas only; --stake optionally locks QRDX in it, returned
+    when you remove the pool."""
     _send(
         node,
         wallet_file,

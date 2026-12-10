@@ -51,7 +51,6 @@ from decimal import (
 from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import constants as _constants
 from . import undo
 from .commitment import CommitmentMismatch, Section, as_committed_dict, tracked
 
@@ -116,20 +115,15 @@ _TICK_SPACINGS = {100: 1, 500: 10, 3000: 60, 10000: 200}
 
 
 class PoolType(IntEnum):
-    """Pool creation types with different stake requirements (§7.3)."""
+    """A pool's label. Creating any pool costs gas only; a creator may lock an optional stake
+    in it, returned when it removes the pool — except from a SUBSIDIZED pool, whose stake is
+    burned (a permanent, community-owned pool)."""
 
-    STANDARD = 0  # QRDX staked (constants.EXCHANGE_POOL_STAKE_STANDARD)
-    BOOTSTRAP = 1  # more staked (30-day incentive)
-    SUBSIDIZED = 2  # QRDX burned (permanent, community-owned)
-    INSTITUTIONAL = 3  # most staked (higher depth, lower fees)
+    STANDARD = 0
+    BOOTSTRAP = 1
+    SUBSIDIZED = 2
+    INSTITUTIONAL = 3
 
-
-POOL_STAKE_REQUIREMENTS: Dict[int, Decimal] = {  # (defined once: qrdx/constants.py)
-    PoolType.STANDARD: _constants.EXCHANGE_POOL_STAKE_STANDARD,
-    PoolType.BOOTSTRAP: _constants.EXCHANGE_POOL_STAKE_BOOTSTRAP,
-    PoolType.SUBSIDIZED: _constants.EXCHANGE_POOL_BURN_SUBSIDIZED,
-    PoolType.INSTITUTIONAL: _constants.EXCHANGE_POOL_STAKE_INSTITUTIONAL,
-}
 
 # Fee distribution (§7.6): liquidity providers in range get FEE_LP_SHARE; the rest is the
 # protocol's (creator / treasury / validators), held by the pool until collected.
@@ -1203,13 +1197,9 @@ class PoolManager:
             if self._pools[pid].state.fee_tier == fee_tier:
                 raise ValueError(f"Pool already exists for {pair_key} with fee tier {fee_tier}")
 
-        required = POOL_STAKE_REQUIREMENTS[pool_type]
-        if stake_amount < required:
-            verb = "burning" if pool_type == PoolType.SUBSIDIZED else "staking"
-            raise ValueError(
-                f"{PoolType(pool_type).name} pool requires {verb} {required} QRDX "
-                f"(got {stake_amount})"
-            )
+        stake_amount = Decimal(str(stake_amount))
+        if not stake_amount.is_finite() or stake_amount < 0:
+            raise ValueError(f"a pool's stake is a non-negative amount (got {stake_amount})")
         initial_sqrt_price = Decimal(str(initial_sqrt_price))
         if 0 < initial_sqrt_price < MIN_SQRT_RATIO:
             # Below the smallest Q96 value there is: a plain √price (callers wrote √30000 as

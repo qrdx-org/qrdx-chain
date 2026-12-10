@@ -669,10 +669,6 @@ BLOCK_EXCHANGE_GAS_LIMIT = _NETWORK_PARAMS["BLOCK_EXCHANGE_GAS_LIMIT"]
 # Every BIG_BLOCK_INTERVAL-th block may carry BIG_BLOCK_GAS_LIMIT of EVM gas (qrdx/block_limits.py).
 BIG_BLOCK_INTERVAL = _NETWORK_PARAMS["BIG_BLOCK_INTERVAL"]
 BIG_BLOCK_GAS_LIMIT = _NETWORK_PARAMS["BIG_BLOCK_GAS_LIMIT"]
-# QRDX burned by CREATE_MARKET, a token perp's listing (with the fee gate on). Every market costs
-# every node work in every block (its oracle, mark, funding and liquidation duties), so listing
-# one must not be nearly free. A chain-spec parameter.
-PERP_MARKET_LISTING_FEE = _NETWORK_PARAMS["PERP_MARKET_LISTING_FEE"]
 # A perp market's maximum leverage at most. Chain-spec.
 PERP_MARKET_MAX_LEVERAGE = _NETWORK_PARAMS["PERP_MARKET_MAX_LEVERAGE"]
 # A token perp's lister seeds the market's liquidity vault with at least this much of its perps
@@ -897,13 +893,11 @@ EXCHANGE_ORDERBOOK_MAKER_FEE = Decimal("0.0002")  # 0.02 %
 EXCHANGE_ORDERBOOK_TAKER_FEE = Decimal("0.0005")  # 0.05 %
 EXCHANGE_ORDERBOOK_MAX_DEPTH = 500  # price levels per side
 
-# --- Pool Types & Stake Requirements (§7.3) --- (qrdx/exchange/amm.py POOL_STAKE_REQUIREMENTS)
-# QRDX staked (burned, for a subsidized pool) to create an AMM pool: ~$10,000 / $20,000 / $4,000 /
-# $100,000 at $400 a QRDX (docs/TOKENOMICS.md).
-EXCHANGE_POOL_STAKE_STANDARD = Decimal("25")
-EXCHANGE_POOL_STAKE_BOOTSTRAP = Decimal("50")
-EXCHANGE_POOL_BURN_SUBSIDIZED = Decimal("10")
-EXCHANGE_POOL_STAKE_INSTITUTIONAL = Decimal("250")
+# --- Creating things costs gas only ---
+# A token, an NFT collection, a pool, a token perp or a vault costs its creator the gas of the
+# transaction that creates it, and nothing more: no stake, no burn, no listing fee
+# (docs/TOKENOMICS.md). What bounds a token perp's listing is capital its lister keeps:
+# PERP_MARKET_MIN_LIQUIDITY in the market's vault, and a spot market SPOT_ORACLE_MIN_DEPTH deep.
 
 # --- Tick Math Bounds ---
 EXCHANGE_MIN_TICK = -887272

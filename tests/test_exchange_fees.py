@@ -25,10 +25,9 @@ ALICE, BOB = "0xPQ" + "a" * 64, "0xPQ" + "b" * 64
 
 @pytest.fixture(autouse=True)
 def _one_gwei_floor(monkeypatch):
-    """The fee mechanics, at a 1 gwei floor and a 1,000 QRDX listing fee (this module's
-    numbers). The defaults are the chain spec's (docs/TOKENOMICS.md)."""
+    """The fee mechanics, at a 1 gwei floor (this module's number). The default is the chain
+    spec's (docs/TOKENOMICS.md)."""
     monkeypatch.setattr(constants, "EXCHANGE_MIN_GAS_PRICE_WEI", GWEI)
-    monkeypatch.setattr(constants, "PERP_MARKET_LISTING_FEE", 1000)
 
 
 @pytest.fixture
@@ -90,9 +89,9 @@ def test_a_sender_who_cannot_cover_the_gas_limit_is_refused(mgr):
 
 
 def test_an_operation_cannot_spend_its_own_gas(mgr):
-    """The reservation is taken first: holding exactly the stake leaves nothing for gas."""
-    from qrdx.exchange.amm import POOL_STAKE_REQUIREMENTS, PoolType
-    stake = POOL_STAKE_REQUIREMENTS[PoolType.STANDARD]
+    """The reservation is taken first: holding exactly the (optional) stake a pool's creator
+    names leaves nothing for gas."""
+    stake = D(25)
     mgr.set_available_balance(ALICE, stake)
     r = mgr.process_transaction(_tx(ExchangeOpType.CREATE_POOL, {
         "token0": "A", "token1": "B", "fee_tier": 3000, "pool_type": "STANDARD",
@@ -147,7 +146,7 @@ def test_the_receipt_reports_the_fee(mgr):
     assert receipt["gas_price"] == GWEI
 
 
-# ── listing a perp market burns the listing fee ───────────────────────────
+# ── creating things costs gas only ────────────────────────────────────────
 
 TOKEN = "0x" + "4" * 40
 
@@ -161,28 +160,52 @@ def _create_market(m, nonce=0):
                                      nonce=nonce))
 
 
-def test_listing_a_market_burns_the_listing_fee(mgr):
-    """A market costs every node work in every block; listing one used to cost only gas."""
-    listing = D(constants.PERP_MARKET_LISTING_FEE)
-    assert listing > 0
-    mgr.set_available_balance(ALICE, listing + 1)
+def test_listing_a_market_costs_gas_only(mgr):
+    """No listing fee (docs/TOKENOMICS.md): what bounds the markets is the capital their listers
+    keep in them (PERP_MARKET_MIN_LIQUIDITY, the spot market's depth), tests/test_token_perps.py."""
+    mgr.set_available_balance(ALICE, D(1))
     r = _create_market(mgr)
-    assert r.success and r.data["listing_fee"] == str(listing)
+    assert r.success and "listing_fee" not in r.data
     gas = fee_of(ExchangeOpType.CREATE_MARKET)
-    assert mgr.balance_deltas() == {ALICE: -(listing + gas)}   # debited, credited to no one
+    assert mgr.balance_deltas() == {ALICE: -gas}
     assert mgr.available_balance(ALICE) == 1 - gas
 
 
-def test_a_creator_who_cannot_pay_the_listing_fee_lists_nothing(mgr):
-    listing = D(constants.PERP_MARKET_LISTING_FEE)
-    mgr.set_available_balance(ALICE, listing - 1)
-    r = _create_market(mgr)
-    assert not r.success and "market listing fee" in r.error
-    assert not mgr.clearinghouse.markets
-    assert mgr.balance_deltas() == {ALICE: -fee_of(ExchangeOpType.CREATE_MARKET)}  # gas only
+def test_creating_a_pool_costs_gas_only(mgr):
+    """No stake is required, of any pool type, and none is taken."""
+    for i, pool_type in enumerate(("STANDARD", "BOOTSTRAP", "SUBSIDIZED", "INSTITUTIONAL")):
+        ExchangeStateManager.reset_instance()
+        m = ExchangeStateManager.get_instance()
+        BP.apply_enforcement(m)
+        m.begin_block(1, 1_700_000_000.0)
+        m.set_available_balance(ALICE, D(1))
+        r = m.process_transaction(_tx(ExchangeOpType.CREATE_POOL, {
+            "token0": "A", "token1": "B", "fee_tier": 3000, "pool_type": pool_type,
+            "initial_price": "1"}))
+        assert r.success, r.error
+        assert m.balance_deltas() == {ALICE: -r.fee} and r.fee == fee_of(ExchangeOpType.CREATE_POOL)
+    # pool_type, too, may be left out
+    ExchangeStateManager.reset_instance()
+    m = ExchangeStateManager.get_instance()
+    BP.apply_enforcement(m)
+    m.begin_block(1, 1_700_000_000.0)
+    m.set_available_balance(ALICE, D(1))
+    r = m.process_transaction(_tx(ExchangeOpType.CREATE_POOL, {
+        "token0": "A", "token1": "B", "fee_tier": 3000, "initial_price": "1"}))
+    assert r.success, r.error
 
 
-def test_without_the_fee_gate_listing_costs_nothing(mgr):
-    mgr.enforce_fees = False
-    r = _create_market(mgr)
-    assert r.success and "listing_fee" not in r.data and mgr.balance_deltas() == {}
+def test_a_negative_pool_stake_is_refused(mgr):
+    mgr.set_available_balance(ALICE, D(1))
+    r = mgr.process_transaction(_tx(ExchangeOpType.CREATE_POOL, {
+        "token0": "A", "token1": "B", "fee_tier": 3000, "initial_price": "1",
+        "stake_amount": "-5"}))
+    assert not r.success and "invalid stake_amount" in r.error
+    assert mgr.balance_deltas() == {ALICE: -r.fee}
+
+
+def test_deploying_a_token_costs_gas_only(mgr):
+    mgr.set_available_balance(ALICE, D(1))
+    r = _deploy(mgr)
+    assert r.success
+    assert mgr.balance_deltas() == {ALICE: -fee_of(ExchangeOpType.TOKEN_DEPLOY)}

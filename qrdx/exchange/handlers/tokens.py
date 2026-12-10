@@ -37,10 +37,11 @@ if TYPE_CHECKING:
 
 
 def derive_token_address(sender: str, nonce: int, symbol: str) -> str:
-    """Deterministic QRC-20 token address from the deploy tx (consensus-stable:
-    every node derives the same address from the same tx)."""
-    seed = f"{sender}:{int(nonce)}:{symbol}".encode()
-    return "0x" + hashlib.blake2b(seed, digest_size=20).hexdigest()
+    """Deterministic token address from the deploy tx (consensus-stable: every node derives
+    the same address from the same tx): chain_spec.deployed_token_address."""
+    from ...chain_spec import deployed_token_address
+
+    return deployed_token_address(sender, nonce, symbol)
 
 
 def pool_holder_address(pool_id: str) -> str:

@@ -47,7 +47,6 @@ from qrdx.exchange.amm import (
     FEE_LP_SHARE,
     FEE_TREASURY_SHARE,
     FEE_VALIDATOR_SHARE,
-    POOL_STAKE_REQUIREMENTS,
     tick_to_sqrt_price,
     sqrt_price_to_tick,
     sqrt_price_to_price,
@@ -88,10 +87,6 @@ from qrdx.constants import (
     EXCHANGE_ORDERBOOK_MAKER_FEE,
     EXCHANGE_ORDERBOOK_TAKER_FEE,
     EXCHANGE_ORDERBOOK_MAX_DEPTH,
-    EXCHANGE_POOL_STAKE_STANDARD,
-    EXCHANGE_POOL_STAKE_BOOTSTRAP,
-    EXCHANGE_POOL_BURN_SUBSIDIZED,
-    EXCHANGE_POOL_STAKE_INSTITUTIONAL,
     EXCHANGE_MIN_TICK,
     EXCHANGE_MAX_TICK,
     PERP_MAX_LEVERAGE,
@@ -625,18 +620,6 @@ class TestPoolManager:
                                tick_to_sqrt_price(0), ADDR_A, Decimal("100000"))
         assert pool.state.pool_type == PoolType.INSTITUTIONAL
 
-    def test_insufficient_stake_rejected(self):
-        mgr = PoolManager()
-        with pytest.raises(ValueError, match="staking"):
-            mgr.create_pool("QRDX", "USDC", FeeTier.MEDIUM, PoolType.STANDARD,
-                            tick_to_sqrt_price(0), ADDR_A, Decimal("24"))
-
-    def test_subsidized_insufficient_burn(self):
-        mgr = PoolManager()
-        with pytest.raises(ValueError, match="burning"):
-            mgr.create_pool("QRDX", "BTC", FeeTier.HIGH, PoolType.SUBSIDIZED,
-                            tick_to_sqrt_price(0), ADDR_A, Decimal("9"))
-
     def test_duplicate_pool_rejected(self):
         mgr = PoolManager()
         mgr.create_pool("QRDX", "USDC", FeeTier.MEDIUM, PoolType.STANDARD,
@@ -686,11 +669,18 @@ class TestPoolManager:
         best = mgr.get_best_pool("QRDX", "USDC")
         assert best is p2  # more liquidity
 
-    def test_pool_stake_requirement_values(self):
-        assert POOL_STAKE_REQUIREMENTS[PoolType.STANDARD] == EXCHANGE_POOL_STAKE_STANDARD
-        assert POOL_STAKE_REQUIREMENTS[PoolType.BOOTSTRAP] == EXCHANGE_POOL_STAKE_BOOTSTRAP
-        assert POOL_STAKE_REQUIREMENTS[PoolType.SUBSIDIZED] == EXCHANGE_POOL_BURN_SUBSIDIZED
-        assert POOL_STAKE_REQUIREMENTS[PoolType.INSTITUTIONAL] == EXCHANGE_POOL_STAKE_INSTITUTIONAL
+    def test_every_pool_type_is_created_without_a_stake(self):
+        """Creating a pool costs gas only (docs/TOKENOMICS.md): no type needs a stake."""
+        mgr = PoolManager()
+        for i, pool_type in enumerate(PoolType):
+            pool = mgr.create_pool("QRDX", f"T{i}", FeeTier.MEDIUM, pool_type,
+                                   tick_to_sqrt_price(0), ADDR_A, Decimal("0"))
+            assert pool.state.stake_amount == 0
+
+    def test_a_negative_stake_is_refused(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            PoolManager().create_pool("QRDX", "USDC", FeeTier.MEDIUM, PoolType.STANDARD,
+                                      tick_to_sqrt_price(0), ADDR_A, Decimal("-1"))
 
     def test_invalid_sqrt_price(self):
         mgr = PoolManager()
@@ -908,13 +898,6 @@ class TestExchangeConstants:
         assert EXCHANGE_ORDERBOOK_MAKER_FEE == Decimal("0.0002")
         assert EXCHANGE_ORDERBOOK_TAKER_FEE == Decimal("0.0005")
         assert EXCHANGE_ORDERBOOK_MAX_DEPTH == 500
-
-    def test_pool_stakes(self):
-        # ~$10,000 / $20,000 / $4,000 / $100,000 at $400 a QRDX (docs/TOKENOMICS.md)
-        assert EXCHANGE_POOL_STAKE_STANDARD == Decimal("25")
-        assert EXCHANGE_POOL_STAKE_BOOTSTRAP == Decimal("50")
-        assert EXCHANGE_POOL_BURN_SUBSIDIZED == Decimal("10")
-        assert EXCHANGE_POOL_STAKE_INSTITUTIONAL == Decimal("250")
 
     def test_tick_bounds(self):
         assert EXCHANGE_MIN_TICK == -887272

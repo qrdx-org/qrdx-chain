@@ -67,23 +67,20 @@ if TYPE_CHECKING:
 def _op_create_pool(self: ExchangeStateManager, tx: ExchangeTransaction) -> ExchangeExecResult:
     p = tx.params
     fee_tier = FeeTier(int(p["fee_tier"]))
-    pool_type = (
-        PoolType[p["pool_type"]]
-        if isinstance(p["pool_type"], str)
-        else PoolType(int(p["pool_type"]))
-    )
+    raw_type = p.get("pool_type", PoolType.STANDARD)
+    pool_type = PoolType[raw_type] if isinstance(raw_type, str) else PoolType(int(raw_type))
     if p.get("initial_price") is not None:
         # Plain price, token1 per token0 of the CANONICAL (sorted) pair.
         sqrt_price = Decimal(str(p["initial_price"])).sqrt() * Q96
     else:
         sqrt_price = Decimal(str(p["initial_sqrt_price"]))
-    stake = Decimal(str(p["stake_amount"]))
-
-    # Phase E: pool creation must be backed by real QRDX. Check affordability of
-    # the declared stake BEFORE creating (a failed op is not reverted), mirroring
-    # the perp-margin path. create_pool() separately validates stake >= the
-    # per-type minimum (raises) — this is the additional can-the-creator-afford-it
-    # check.
+    # A pool costs gas only (docs/TOKENOMICS.md). ``stake_amount`` is optional (0): QRDX the
+    # creator chooses to lock in the pool, returned by REMOVE_POOL (burned, from a SUBSIDIZED
+    # pool). A stake it names must be backed by real QRDX: checked BEFORE creating (a failed
+    # op is not reverted), as the perp-margin path does.
+    stake = Decimal(str(p.get("stake_amount", "0")))
+    if not stake.is_finite() or stake < 0:
+        return ExchangeExecResult(success=False, error=f"invalid stake_amount {stake}")
     avail = self.available_balance(tx.sender)
     if avail is not None and avail < stake:
         if self.enforce_pool_stake:

@@ -227,9 +227,6 @@ PARAMS: Dict[str, Param] = {
     # The highest maximum leverage a perp market may be listed with (its maintenance margin is
     # half the initial margin at it: beyond this, liquidations come too late to close).
     "PERP_MARKET_MAX_LEVERAGE": Param("int", 50, "QRDX_PERP_MARKET_MAX_LEVERAGE", minimum=1),
-    # QRDX burned to list a token perp: every market costs every node work in every block.
-    # (docs/TOKENOMICS.md: QRDX amounts are sized for ~$400 a QRDX — 25 is ~$10,000.)
-    "PERP_MARKET_LISTING_FEE": Param("int", 25, "QRDX_PERP_MARKET_LISTING_FEE", minimum=0),
     # Liquidity a perp market's creator puts into the market's liquidity vault (the settlement
     # unit), which the protocol quotes on its book; locked this long (docs/TRADING_FEATURES.md).
     "PERP_MARKET_MIN_LIQUIDITY": Param("int", 10_000, "QRDX_PERP_MARKET_MIN_LIQUIDITY", minimum=0),
@@ -591,6 +588,15 @@ def bridge_token_address(chain: int, source_token: str) -> str:
     qrdx/exchange/bridge.py ``token_address`` (repeated: this module loads before the
     exchange; tests/test_usd_settlement.py holds the two equal)."""
     seed = f"bridge:{int(chain)}:{source_token.lower()}".encode()
+    return "0x" + hashlib.blake2b(seed, digest_size=20).hexdigest()
+
+
+def deployed_token_address(deployer: str, nonce: int, symbol: str) -> str:
+    """The address of the token a TOKEN_DEPLOY makes: from its sender (as it signs), its nonce
+    and the symbol, so it is known before the token exists — a genesis can name the USD token
+    its perps settle in before anyone deploys it (docker/genesis-init.py). Defined here, where
+    genesis tooling reads it before the node's constants load; the exchange uses this one."""
+    seed = f"{deployer}:{int(nonce)}:{symbol}".encode()
     return "0x" + hashlib.blake2b(seed, digest_size=20).hexdigest()
 
 

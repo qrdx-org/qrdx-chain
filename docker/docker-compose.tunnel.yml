@@ -187,6 +187,11 @@ services:
       # none yet — deposits are refused until a fork names one (docs/PERPS_CLEARINGHOUSE.md,
       # "Settling in USD"). QRDX is refused: it would count one QRDX as one dollar.
       QRDX_PERP_COLLATERAL_TOKEN: "${QRDX_PERP_COLLATERAL_TOKEN:-}"
+      # Or, for a new testnet: the wallet that will deploy its USD token. Perps settle from
+      # genesis in the token its FIRST exchange transaction deploys, a TOKEN_DEPLOY of the
+      # symbol (docs/RUNBOOK.md, "A new public testnet").
+      QRDX_PERP_COLLATERAL_ISSUER: "${QRDX_PERP_COLLATERAL_ISSUER:-}"
+      QRDX_PERP_COLLATERAL_SYMBOL: "${QRDX_PERP_COLLATERAL_SYMBOL:-tUSD}"
       QRDX_VALIDATOR_ENABLED: "${QRDX_VALIDATOR_ENABLED:-true}"
       QRDX_VALIDATOR_WALLET: "${QRDX_VALIDATOR_WALLET:-/app/data/validator/validator.json}"
     depends_on:
