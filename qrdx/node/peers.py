@@ -24,6 +24,7 @@ from starlette.requests import Request
 
 from qrdx.constants import BOOTSTRAP_NODES, DENARO_SELF_URL, MAX_PEERS
 from qrdx.database_sqlite import DatabaseSQLite as Database
+from qrdx.endpoint import same_endpoint
 from qrdx.logger import get_logger
 from qrdx.node import chain_identity as _identity, main as _node, sync as _sync
 from qrdx.node.identity import get_node_id
@@ -45,6 +46,23 @@ _ENABLE_ATTESTATION_GOSSIP = True
 # Bounded seen-set for gossip-flood dedup (re-propagate each attestation once).
 _SEEN_ATTESTATIONS: set = set()
 _SEEN_ATTESTATIONS_MAX = 20000
+
+
+def is_own_url(url: Optional[str]) -> bool:
+    """Whether ``url`` is this node's own (QRDX_SELF_URL, however it is spelled). A network's
+    first node lists itself as its bootstrap node (the docker stacks' QRDX_BOOTSTRAP_NODE=self;
+    test.qrdx.org is also the testnet's seed): it must not dial, count or wait on itself."""
+    return bool(url) and bool(DENARO_SELF_URL) and same_endpoint(str(url), DENARO_SELF_URL)
+
+
+def other_bootstrap_nodes() -> list:
+    """The configured bootstrap nodes other than this node."""
+    out = []
+    for url in BOOTSTRAP_NODES:
+        url = str(url).strip().rstrip("/")
+        if url and not is_own_url(url) and url not in out:
+            out.append(url)
+    return out
 
 
 async def validate_url_for_connection(url: str) -> bool:
@@ -72,8 +90,9 @@ async def validate_url_for_connection(url: str) -> bool:
 
 async def propagate(
     path: str, data: dict, ignore_node_id: Optional[str] = None, db: Optional[Database] = None
-):
-    """Propagates a message with reputation tracking and rate limiting"""
+) -> int:
+    """Propagates a message with reputation tracking and rate limiting. Returns how many peers
+    it was sent to (over the transport and over HTTP)."""
     async with _node.security.propagation_semaphore:
         all_peers = NodesManager.get_propagate_peers()
 
@@ -190,6 +209,7 @@ async def propagate(
             tasks.append(communication_task(peer, path, data))
 
         await gather(*tasks)
+        return len(reached or ()) + len(tasks)
 
 
 # Blocks this node put on the transport the moment it signed them, with the peers they reached:
@@ -510,7 +530,7 @@ async def do_handshake_with_peer(peer_url_to_connect: str):
     """
     peer_id = None
 
-    if not peer_url_to_connect or peer_url_to_connect == DENARO_SELF_URL:
+    if not peer_url_to_connect or is_own_url(peer_url_to_connect):
         return
 
     if not await validate_url_for_connection(peer_url_to_connect):

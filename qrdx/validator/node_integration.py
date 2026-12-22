@@ -2258,6 +2258,12 @@ class ValidatorNode:
             error = task.exception()
             if error is not None:
                 logger.warning(f"Failed to broadcast block #{height}: {error}")
+                return
+            sent = task.result()
+            if isinstance(sent, int):
+                logger.info(
+                    f"📡 Broadcast block #{height} to {sent} peer{'' if sent == 1 else 's'}"
+                )
             else:
                 logger.info(f"📡 Broadcast block #{height} to peers")
 

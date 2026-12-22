@@ -223,6 +223,9 @@ async def _init_dht() -> None:
             at = endpoint_of(str(url).strip().rstrip("/"))
             if at is not None and at not in seed_nodes:
                 seed_nodes.append(at)
+        # Never this node itself (a network's first node is its own bootstrap node).
+        own = endpoint_of(DENARO_SELF_URL) if DENARO_SELF_URL else None
+        seed_nodes = [at for at in seed_nodes if at != own]
 
         # Bootstrap the DHT
         if seed_nodes:
@@ -257,14 +260,17 @@ async def bootstrap_from_all_nodes():
     This attempts handshakes with all bootstrap nodes to ensure
     maximum peer discovery at startup.
     """
-    logger.info(f"Bootstrapping from {len(BOOTSTRAP_NODES)} configured bootstrap nodes...")
+    others = _peers.other_bootstrap_nodes()
+    if not others:
+        logger.info(
+            "No bootstrap node but this one (it is its network's first node, or "
+            "QRDX_BOOTSTRAP_NODE=self): waiting for peers to connect to it"
+        )
+        return 0
+    logger.info(f"Bootstrapping from {len(others)} configured bootstrap nodes...")
 
     successful = 0
-    for node_url in BOOTSTRAP_NODES:
-        node_url = node_url.strip().rstrip("/")
-        if not node_url:
-            continue
-
+    for node_url in others:
         try:
             logger.info(f"Attempting bootstrap from {node_url}")
             await _peers.do_handshake_with_peer(node_url)
@@ -276,7 +282,7 @@ async def bootstrap_from_all_nodes():
         await asyncio.sleep(1)
 
     logger.info(
-        f"Bootstrap complete: {successful}/{len(BOOTSTRAP_NODES)} nodes successful, "
+        f"Bootstrap complete: {successful}/{len(others)} nodes successful, "
         f"{len(NodesManager.peers)} total peers"
     )
     return successful
@@ -321,15 +327,15 @@ async def periodic_peer_discovery():
         # Peers learned only from their own requests have no URL (a private node does not
         # advertise one), so a node knowing only those cannot sync from anyone.
         if not any(p.get("url") for p in NodesManager.peers.values()):
-            logger.info("No connectable peer. Re-bootstrapping from configured nodes.")
-            await bootstrap_from_all_nodes()
+            if _peers.other_bootstrap_nodes():  # (only itself: nothing to dial, nothing to say)
+                logger.info("No connectable peer. Re-bootstrapping from configured nodes.")
+                await bootstrap_from_all_nodes()
             continue
         # A configured node that no peer entry reaches (dropped while it was down, then back
         # as a URL-less inbound peer) is handshaken again, which records its URL.
         known_urls = {(p.get("url") or "").rstrip("/") for p in NodesManager.peers.values()}
-        for node_url in BOOTSTRAP_NODES:
-            node_url = node_url.strip().rstrip("/")
-            if node_url and node_url != DENARO_SELF_URL and node_url not in known_urls:
+        for node_url in _peers.other_bootstrap_nodes():
+            if node_url not in known_urls:
                 asyncio.create_task(_peers.do_handshake_with_peer(node_url))
 
         connectable_peers_tuples = [

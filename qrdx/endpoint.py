@@ -38,6 +38,13 @@ def endpoint_of(url: str) -> Optional[Tuple[str, int]]:
     return parsed.hostname, port or _SCHEME_PORT[scheme]
 
 
+def same_endpoint(a: str, b: str) -> bool:
+    """Whether two URLs are dialled at the same (host, port): ``https://test.qrdx.org/`` and
+    ``https://TEST.qrdx.org:443`` are one node."""
+    at = endpoint_of(a)
+    return at is not None and at == endpoint_of(b)
+
+
 def url_of(host: str, port: int) -> str:
     """The base URL to dial (host, port) at: ``https://host`` on 443, ``http://host`` on 80,
     ``http://host:port`` otherwise."""

@@ -163,6 +163,22 @@ two votes conflict only if their signing roots differ. Tests:
 `tests/test_slashing_evidence.py::test_one_header_cannot_be_made_into_a_double_sign`,
 `tests/test_surround_vote_evidence.py::test_one_vote_cannot_be_made_into_a_double_vote`.
 
+## FIXED — A network's first node re-bootstrapped from itself every 30 s (2026-12-22)
+
+Reported from the public testnet's logs. Its node is the chain's first: the docker stack starts
+it with `QRDX_BOOTSTRAP_NODE=self` (its own `QRDX_SELF_URL`), and https://test.qrdx.org is also
+the testnet's seed in this release. With no peer to dial, every 30 s it logged "No connectable
+peer. Re-bootstrapping", "Attempting bootstrap from https://test.qrdx.org" and "1/1 nodes
+successful, 0 total peers": the handshake skipped its own URL, but the count did not, so it
+looked to be dialling itself. Blocks logged "Broadcast … to peers" with no peer at all.
+
+* **Fixed:** a node never dials, counts or seeds its DHT with itself, its URL compared by host
+  and port however it is spelled (`peers.is_own_url`, `endpoint.same_endpoint`). Alone, it says
+  once that it is waiting for peers to connect, and does not retry. A broadcast says how many
+  peers it went to ("to 0 peers").
+* Nothing else changed: the node was never its own peer, and a single validator proposes every
+  slot. Tests: tests/test_bootstrap_self.py.
+
 ## FIXED — A DNS seed record counted as signed by whatever key it carried (2026-12-09)
 
 **Severity: medium (peer discovery; an eclipse aid).** Every node asked three DNS seed domains

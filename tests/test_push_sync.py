@@ -20,6 +20,7 @@ import pytest
 from qrdx.database_sqlite import DatabaseSQLite
 from qrdx.node import main as node_main
 from qrdx.node import discovery as node_discovery
+from qrdx.node import peers as node_peers
 from qrdx.node import sync as node_sync
 from qrdx.node.nodes_manager import NodeInterface, NodesManager
 from qrdx.rpc.modules.p2p import P2PModule
@@ -134,6 +135,16 @@ async def test_a_node_with_no_connectable_peer_rebootstraps(monkeypatch, tmp_pat
 
     monkeypatch.setattr(node_discovery, "bootstrap_from_all_nodes", bootstrap)
     monkeypatch.setattr(node_main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(node_peers, "DENARO_SELF_URL", "https://first.example")
+    monkeypatch.setattr(node_peers, "BOOTSTRAP_NODES", ["https://peer.example"])
     with pytest.raises(_Stop):
         await node_discovery.periodic_peer_discovery()
     assert len(bootstraps) == 2  # the startup bootstrap, then a retry in the periodic loop
+
+    # A network's first node, its only bootstrap node itself: no retry (it would dial itself).
+    bootstraps.clear()
+    sleeps.clear()
+    monkeypatch.setattr(node_peers, "BOOTSTRAP_NODES", ["https://first.example/"])
+    with pytest.raises(_Stop):
+        await node_discovery.periodic_peer_discovery()
+    assert len(bootstraps) == 1  # the startup one only, which finds no one to dial
