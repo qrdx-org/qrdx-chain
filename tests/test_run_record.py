@@ -66,6 +66,66 @@ def test_a_native_crash_leaves_its_report(tmp_path):
     assert unclean == 1
 
 
+def test_an_abort_says_where_it_struck(tmp_path):
+    """SIGABRT (a C library's assertion, the allocator finding its heap corrupted, a Rust panic
+    that cannot unwind): the record names the Python frames that were running."""
+    body = """
+        def commit_block():
+            os.abort()
+        def import_block():
+            commit_block()
+        import_block()
+    """
+    assert _run(tmp_path, body) == -signal.SIGABRT
+    prev, unclean = _verdict(tmp_path)
+    assert prev["how"] == "crashed" and prev["signal"] == "Aborted" and unclean == 1
+    assert prev["where"][0].endswith(" commit_block") and prev["where"][1].endswith(" import_block")
+    assert prev["detail"].startswith("Fatal Python error: Aborted, in ")
+    assert "native_thread" not in prev
+
+
+def test_an_abort_on_another_python_thread_names_that_thread(tmp_path):
+    body = """
+        import threading
+        def sync_store():
+            os.abort()
+        threading.Thread(target=lambda: time.sleep(30), daemon=True).start()
+        t = threading.Thread(target=sync_store)
+        t.start()
+        t.join()
+    """
+    assert _run(tmp_path, body) == -signal.SIGABRT
+    prev, _ = _verdict(tmp_path)
+    assert prev["where"][0].endswith(" sync_store")
+
+
+def test_a_crash_site_on_a_native_thread():
+    """A thread running no Python has no "Current thread" in the report."""
+    report = (
+        "Fatal Python error: Aborted\n\n"
+        "Thread 0x00007f (most recent call first):\n"
+        '  File "/app/qrdx/node/main.py", line 10 in serve\n'
+    )
+    site = run_record.crash_site(report)
+    assert site == {"signal": "Aborted", "where": [], "native_thread": True}
+    v = run_record.verdict({"started": 1, "heartbeat": 2}, report)
+    assert "a thread running no Python" in v["detail"]
+
+
+def test_frames_are_named_as_the_tree_names_them():
+    report = (
+        "Fatal Python error: Segmentation fault\n\n"
+        "Current thread 0x01 (most recent call first):\n"
+        '  File "/usr/local/lib/python3.12/site-packages/uvloop/__init__.py", line 3 in run\n'
+        '  File "/app/qrdx/store.py", line 120 in commit\n'
+        '  File "/usr/local/lib/python3.12/asyncio/events.py", line 88 in _run\n'
+        "\nExtension modules: x (total: 1)\n"
+    )
+    assert run_record.crash_site(report)["where"] == [
+        "uvloop/__init__.py:3 run", "qrdx/store.py:120 commit", "events.py:88 _run",
+    ]
+
+
 def test_memory_near_the_limit_points_at_the_oom_killer():
     gib = 2**30
     prev = {"pid": 7, "started": 100.0, "heartbeat": 700.0, "anon_bytes": int(1.9 * gib),

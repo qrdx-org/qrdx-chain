@@ -27,9 +27,10 @@ import atexit
 import faulthandler
 import json
 import os
+import re
 import sys
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from ..logger import get_logger
 
@@ -107,6 +108,51 @@ def memory() -> Dict[str, Optional[int]]:
     }
 
 
+_FRAME = re.compile(r'^\s*File "(?P<path>.+)", line (?P<line>\d+) in (?P<func>.+)$')
+_SITE_DEPTH = 6  # frames kept: the innermost, and enough callers to say what it was doing
+
+
+def _short(path: str) -> str:
+    """A frame's file, as the source tree or the package names it."""
+    for marker in ("/site-packages/", "/dist-packages/"):
+        if marker in path:
+            return path.split(marker, 1)[1]
+    for marker in ("/qrdx/", "/integration_tests/", "/scripts/"):
+        if marker in path:
+            return marker.strip("/") + "/" + path.split(marker, 1)[1]
+    return path.rsplit("/", 1)[-1]
+
+
+def crash_site(crash: str) -> Dict[str, Any]:
+    """Where a fatal signal struck, from faulthandler's report (the crash log): the signal, and
+    the frames of the thread it struck, innermost first. A thread running no Python — the
+    native module's own (the transport, the store's sync, its worker pool) or a C library's —
+    has no "Current thread" in the report: ``native_thread`` says so. A Python thread that was
+    inside a native call shows the Python frame that made the call."""
+    lines = crash.splitlines()
+    first = next((line.strip() for line in lines if line.strip()), "")
+    signal = first.split("Fatal Python error:", 1)[-1].strip() if first else ""
+    frames: List[str] = []
+    current = False
+    for line in lines:
+        if line.startswith("Current thread "):
+            current = True
+            continue
+        if not current:
+            continue
+        m = _FRAME.match(line)
+        if m is None:
+            if frames or not line.strip() or not line.startswith(" "):
+                break
+            continue
+        if len(frames) < _SITE_DEPTH:
+            frames.append(f"{_short(m['path'])}:{m['line']} {m['func'].strip()}")
+    out: Dict[str, Any] = {"signal": signal, "where": frames}
+    if first and not current:
+        out["native_thread"] = True
+    return out
+
+
 def verdict(previous: Optional[Dict[str, Any]], crash: str = "") -> Optional[Dict[str, Any]]:
     """What a previous run's record (and its crash log) say about how it ended; None for a
     first start."""
@@ -135,7 +181,14 @@ def verdict(previous: Optional[Dict[str, Any]], crash: str = "") -> Optional[Dic
     anon = int(previous.get("peak_anon_bytes") or previous.get("anon_bytes") or 0)
     if first:
         out["how"] = "crashed"
-        out["detail"] = first[:300]
+        site = crash_site(crash)
+        out.update(site)
+        if site["where"]:
+            out["detail"] = f"{first[:200]}, in {site['where'][0]}"
+        elif site.get("native_thread"):
+            out["detail"] = f"{first[:200]}, in a thread running no Python (native code)"
+        else:
+            out["detail"] = first[:300]
     elif limit and anon >= NEAR_LIMIT * int(limit):
         out["detail"] = (
             f"killed without a word, its own memory at {anon / 2**20:.0f} MiB of a "
@@ -215,8 +268,8 @@ def begin(database: str, version: str = "") -> Optional[Dict[str, Any]]:
             logger.info(line)
         else:
             logger.warning(line + f" ({unclean} unclean exit(s) recorded)")
-            if crash:
-                logger.warning(f"[startup] crash report of the previous run:\n{crash[-4000:]}")
+            if crash:  # (whole: the struck thread may be anywhere in it)
+                logger.warning(f"[startup] crash report of the previous run:\n{crash[:64000]}")
     return _previous
 
 
