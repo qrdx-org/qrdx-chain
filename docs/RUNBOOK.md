@@ -83,23 +83,33 @@ outside, without the host:
 
 * `clean` — something stopped it (a deploy, `docker restart`, a host update).
 * `exception` — an uncaught Python error, quoted in `detail`: a bug to report with it.
-* `crashed` — a fatal signal in native code. `signal` names it and `where` the Python frames of
-  the thread it struck, innermost first (`native_thread`: a thread running no Python — the native
-  module's transport, store sync or worker pool, or a C library's). `Aborted` (SIGABRT) is a
-  library giving up on purpose — a C assertion (MDBX, libuv under uvloop), the allocator finding
-  its heap corrupted, a Rust panic that cannot unwind; it printed why on stderr just before, so
-  the reason is in the container's log, not in the crash log. Keep both and report them:
+* `crashed` — a fatal signal in native code. `signal` names it and `where` where it struck,
+  innermost first: the Python frames of the thread it struck, or — on a thread running no Python
+  (`native_thread`) — its native frames. The native module writes its part of the report ahead
+  of Python's (native/qrdx-native/src/crash.rs; docs/NATIVE.md, "Its threads"): `thread` (the
+  struck thread's name: `qrdx-net` the transport, `qrdx-store-sync` the store's flusher; MDBX's
+  writer and the worker pool are unnamed), `abort_message`, `rust_panic` (the last one, and how
+  long before) and `native_stack`; the next start names the module's own frames, Rust's and
+  MDBX's, from its symbol table. `Aborted` (SIGABRT) is a library giving up on purpose, and
+  `abort_message` says why: a failed assertion (MDBX's panics are assertions; libuv's, under
+  uvloop) or glibc finding its heap damaged; a Rust panic that cannot unwind is the `rust_panic`
+  just before. A node built before 2026-12-23 cannot name a native thread, and printed an
+  abort's reason on stderr only — the container's log, which rotates. Keep both and report
+  them:
 
   ```bash
-  docker exec qrdx-node-tunnel sh -c 'cat /app/data/databases/qrdx.crash.prev.log'
-  docker logs qrdx-node-tunnel 2>&1 | grep -v -E "Proposed block|added: |added to chain|Broadcast block|Selected as proposer|Block proposed" \
-      | grep -B 40 "previous run (pid" | tail -200
+  docker exec qrdx-node-tunnel cat /app/data/databases/qrdx.crash.prev.log
+  docker logs qrdx-node-tunnel 2>&1 | grep -a -n -E "Assertion|panicked|malloc|corrupt|free\(\)|mdbx|MDBX|fatal runtime|memory allocation|previous run \(pid" | tail -60
   ```
 
-  The second shows the 40 lines before each restart (the reason) and the start that reported it.
-  Crashes at random places on a host that also corrupts data elsewhere point at its memory
-  (docs/KNOWN_ISSUES.md, "An unexplained cluster of crashes"): test it (memtest86, or Windows
-  Memory Diagnostic for a WSL2 host) before chasing the code.
+  The second lists every abort's reason the log still holds, and each start that followed one
+  (`docker logs --since` reads a time with no zone as the host's local time, not UTC). A
+  second "Fatal Python error: Segmentation fault" in an old crash log is faulthandler itself
+  faulting as it read a running thread's stack, or — the container's first process ignores the
+  default action of a signal it sends itself — glibc's abort faulting on purpose: not a
+  second crash. Crashes at random places on a host that also corrupts data elsewhere point at
+  its memory (docs/KNOWN_ISSUES.md, "An unexplained cluster of crashes"): test it (memtest86,
+  or Windows Memory Diagnostic for a WSL2 host) before chasing the code.
 * `killed` — no word of its own: SIGKILL. With its own memory near the container's limit at its
   last heartbeat, the OOM killer (raise the limit, report the growth); otherwise `docker kill`, a
   supervisor, or the host stopping — `docker inspect` and the host's logs tell which.

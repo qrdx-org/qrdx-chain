@@ -39,6 +39,9 @@ libmdbx = "=0.6.6"
 mdbx-sys = "=13.11.0"
 # Python's repr of a float (src/book.rs): the shortest digits that read back, the closest of them.
 ryu = "1.0.18"
+# The crash report's native side (src/crash.rs): signal handlers, the thread's name, glibc's abort
+# message and backtrace.
+libc = "0.2.191"
 
 [profile.release]
 opt-level = 3

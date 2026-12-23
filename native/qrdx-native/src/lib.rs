@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 mod book;
 mod canon;
 mod commit;
+mod crash;
 pub mod dec;
 mod lane;
 mod lthash;
@@ -244,6 +245,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Unsupported", m.py().get_type_bound::<Unsupported>())?;
     m.add_function(wrap_pyfunction!(mldsa65_verify_batch, m)?)?;
     m.add_function(wrap_pyfunction!(threads, m)?)?;
+    m.add_function(wrap_pyfunction!(crash::crash_reporter, m)?)?;
     m.add_function(wrap_pyfunction!(mldsa65_keypair, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_json, m)?)?;
     m.add_function(wrap_pyfunction!(body_root_sha256, m)?)?;

@@ -309,6 +309,24 @@ each node the machine's cores divided among the nodes (at least 2), and a contai
 own CPUs. With every core in each of four nodes, their pools' bursts competed for the cores the
 nodes' event loops ran on (docs/PERFORMANCE.md, 40).
 
+The module's other threads: the transport's (`qrdx-net`, a tokio runtime, and its blocking
+pool), the store's flusher (`qrdx-store-sync`: makes the last second's commits durable) and
+MDBX's writer (unnamed: libmdbx begins and commits every write transaction on one thread).
+
+### When one crashes
+
+A fatal signal on a thread running no Python is beyond Python's faulthandler: it cannot say
+which thread, and an abort's reason goes to stderr. `crash_reporter(fd)` (src/crash.rs, called
+by qrdx/node/run_record.py after `faulthandler.enable`) puts a handler in front of
+faulthandler's that writes, to the crash log: the struck thread's name and id; an abort's
+message (glibc keeps it in `__abort_msg`: a failed assertion's, MDBX's panics included, or its
+heap check's); the last Rust panic (a panic hook keeps it); and the native stack (glibc's
+`backtrace`). Then it hands the signal on. In the handler, only system calls and memory set
+aside beforehand (glibc's heap check aborts holding the heap's lock); a watchdog ends the process
+after 10 s should the report hang, and a container's first process, which the kernel would not
+let an abort kill, exits with 134. The next start names the frames in the module's own file
+from its symbol table (the release build keeps it), if the file is still the one that crashed.
+
 ## Building it
 
 ```

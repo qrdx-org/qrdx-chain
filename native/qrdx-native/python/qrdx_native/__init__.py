@@ -13,6 +13,7 @@ from ._native import (
     body_root_sha256,
     canonical_json,
     commit_plain,
+    crash_reporter,
     dec_eval,
     float_repr,
     lane_judge,

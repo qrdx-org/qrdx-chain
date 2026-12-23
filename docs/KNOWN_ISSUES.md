@@ -37,6 +37,19 @@ heartbeat, which points at the OOM killer when near it. Once the testnet runs th
 next restart names its cause on `https://test.qrdx.org/healthz`. (On 2026-12-10 the node had been
 up 2¼ hours, longer than any gap seen on 12-08; it ran a build from before 12-08's fixes.)
 
+2026-12-23, on 3.1.0 (16 unclean exits recorded): `crashed`, "Fatal Python error: Aborted",
+after 2 h 8 min; its own memory peaked at 310 MB with no container limit, so not memory. The
+abort struck a thread running no Python: none of the 12 Python threads in faulthandler's report
+was the current one, and all of them were idle. That leaves the native module's threads (the
+transport's, the store's flusher, MDBX's writer, the worker pool) and libuv's (uvloop's worker
+pool). The reason went to stderr, and the 19:09–19:15 window of the container's log held
+nothing (`docker logs --since` reads a time with no zone as local time). The report's second
+"Segmentation fault" is faulthandler faulting as it read the busy main thread's stack — a
+side effect, reproduced as the container's PID 1. The crash log now names the thread, the
+abort's message, the last Rust panic and the native stack (native/qrdx-native/src/crash.rs;
+docs/RUNBOOK.md), so the next crash on a rebuilt image says what aborted and why. Open: the
+cause; whether this host is the development machine whose memory flips bits (2026-11-12).
+
 ## OPEN — An unexplained cluster of crashes on 2026-11-09
 
 **Severity: unknown (not reproduced).** Within about 20 minutes on the development host: one
@@ -45,7 +58,8 @@ account's balance as 0 — a missed index lookup), a Python process segfaulted i
 three test processes segfaulted during garbage collection (the full suite once, the order-lane
 tests twice in 18 runs). Nothing has recurred since: 35 runs of the same tests, 20 of them under
 a debugger, a full suite and later load runs whose databases all pass `PRAGMA integrity_check`.
-The native module has no `unsafe` code but its liboqs bindings; the native order lane built
+The native module's `unsafe` code is its liboqs bindings, MDBX's online copy, the AVX2
+intrinsics of src/xof.rs and the crash handler (src/crash.rs); the native order lane built
 before that day's changes showed no crash in 12 runs, too few to rule its changes in or out.
 Load runs now check every node's database afterwards; a recurrence is to be caught under a
 debugger for a native backtrace.

@@ -680,6 +680,7 @@ dependencies = [
  "getrandom",
  "hkdf",
  "im",
+ "libc",
  "libmdbx",
  "mdbx-sys",
  "num-bigint",
