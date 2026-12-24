@@ -1,0 +1,16 @@
+{
+  "name": "QRDX Mainnet",
+  "chain": "QRDX",
+  "status": "incubating",
+  "rpc": [],
+  "faucets": [],
+  "nativeCurrency": {
+    "name": "QRDX",
+    "symbol": "QRDX",
+    "decimals": 18
+  },
+  "infoURL": "https://qrdx.org",
+  "shortName": "qrdx",
+  "chainId": 762,
+  "networkId": 762
+}
