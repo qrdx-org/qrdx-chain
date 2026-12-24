@@ -15,6 +15,11 @@ passed. It governs three things:
 * ``list_market``    — list a perp market the validators price (docs/HYPERLIQUID_PARITY.md 1):
                        an off-chain asset, by its symbol. (A perp on an on-chain token needs
                        no proposal: anyone lists it by the token's address — CREATE_MARKET.)
+* ``list_stock``     — create a tokenized stock (docs/TOKENIZED_STOCKS.md): its token, the whole
+                       fixed supply in its own pool, priced by the validators' votes. The only
+                       way one is created.
+* ``update_stock``   — pause, resume or wind down a stock's pool, or change how many shares its
+                       token follows (a split).
 * ``bridge_mint_pause`` — pause (or resume) minting bridged deposits (docs/BRIDGE.md).
 * ``declare_quantum_emergency`` — trigger the Doomsday Protocol (docs/QUANTUM_MIGRATION.md): ECDSA
                        keys stop signing, the bridge stops. For a break the canaries do not show
@@ -66,6 +71,8 @@ ACTIONS = (
     "list_market",
     "bridge_mint_pause",
     "declare_quantum_emergency",
+    "list_stock",
+    "update_stock",
 )
 
 VOTING, PASSED, REJECTED, VETOED, EXECUTED, EXPIRED = (
@@ -314,6 +321,75 @@ class Governance:
         self.next_id += 1
         return p
 
+    def _check_stock(self, action: str, params: Dict[str, Any], height: int) -> Dict[str, Any]:
+        """``list_stock`` {stock, name, supply, fee_tier?, shares_per_token?} and ``update_stock``
+        {stock, status, price?} or {stock, shares_per_token} (docs/TOKENIZED_STOCKS.md)."""
+        from .. import chain_spec
+        from .amm import FeeTier
+        from .stocks import (
+            CLOSING,
+            FEATURE,
+            MAX_PRICE,
+            MAX_SUPPLY,
+            MIN_PRICE,
+            STATUSES,
+            valid_underlying,
+        )
+        from .tokens import MAX_NAME_LENGTH
+
+        if not chain_spec.is_active(FEATURE, height):
+            raise GovernanceError(f"{action} is not in force on this network yet ({FEATURE})")
+        stock = params.get("stock")
+        if not valid_underlying(stock):
+            raise GovernanceError(f"stock is a stock's symbol, as TSLA or BRK.B (got {stock!r})")
+        body: Dict[str, Any] = {"stock": stock}
+        given = {k for k in params if params[k] not in (None, "")}
+
+        def positive(key: str, most: Decimal = MAX_PRICE) -> str:
+            try:
+                value = Decimal(str(params[key]))
+                if not value.is_finite() or not MIN_PRICE <= value <= most:
+                    raise ValueError(f"must be {MIN_PRICE:f} to {most:f}")
+                return _fmt(_amount(value))
+            except (ValueError, ArithmeticError) as e:
+                raise GovernanceError(f"{key}: {e}") from None
+
+        if action == "list_stock":
+            name = params.get("name")
+            if (
+                not isinstance(name, str)
+                or not 1 <= len(name.strip()) <= MAX_NAME_LENGTH
+                or not name.strip().isprintable()
+            ):
+                raise GovernanceError(f"name is 1 to {MAX_NAME_LENGTH} printable characters")
+            if "supply" not in given:
+                raise GovernanceError("list_stock names its supply: all there will ever be")
+            tier = params["fee_tier"] if "fee_tier" in given else int(FeeTier.MEDIUM)
+            if isinstance(tier, bool) or tier not in [int(t) for t in FeeTier]:
+                raise GovernanceError(f"fee_tier is one of {[int(t) for t in FeeTier]}")
+            body.update(
+                name=name.strip(), supply=positive("supply", MAX_SUPPLY), fee_tier=int(tier)
+            )
+            body["shares_per_token"] = (
+                positive("shares_per_token") if "shares_per_token" in given else "1"
+            )
+            return body
+        if ("status" in given) == ("shares_per_token" in given):
+            raise GovernanceError(
+                "update_stock changes the status or shares_per_token: one of them"
+            )
+        if "shares_per_token" in given:
+            body["shares_per_token"] = positive("shares_per_token")
+        else:
+            if params["status"] not in STATUSES:
+                raise GovernanceError(f"status is one of {STATUSES}")
+            body["status"] = params["status"]
+        if "price" in given:
+            if body.get("status") != CLOSING:
+                raise GovernanceError("price is a closing stock's final price")
+            body["price"] = positive("price")
+        return body
+
     def _check_action(self, action: str, params: Dict[str, Any], height: int) -> Dict[str, Any]:
         c = _params()
         if action == "system_spend":
@@ -421,6 +497,8 @@ class Governance:
                         raise GovernanceError(f"liquidity_profit_share is 0 to {most}")
                     listing["liquidity_profit_share"] = _fmt(share) if share else "0"
             return listing
+        if action in ("list_stock", "update_stock"):
+            return self._check_stock(action, params, height)
         # approve_fork — recorded as given; deliberately NOT checked against this node's spec
         # (see the module docstring).
         fork = str(params.get("fork", ""))
@@ -551,6 +629,9 @@ class Governance:
         elif p.action == "delist_market":
             # Settled by the caller (the exchange's clearinghouse): see the manager's GOV_EXECUTE.
             result.update(market_id=p.params["market_id"], price=p.params.get("price"))
+        elif p.action in ("list_stock", "update_stock"):
+            # Done by the caller (the exchange's pools and tokens): the manager's GOV_EXECUTE.
+            result.update(p.params)
         elif p.action == "list_market":
             # Listed by the caller (the exchange's clearinghouse): the manager's GOV_EXECUTE.
             result.update(p.params)

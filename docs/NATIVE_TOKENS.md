@@ -258,6 +258,13 @@ holds it, for good, bought by its creator in a continuous Dutch auction (`TICKER
 bridged assets' tickers are reserved for the bridge's tokens. A token holding a ticker keeps its
 symbol. See docs/HYPERLIQUID_PARITY.md 11.
 
+## Tokenized stocks
+
+A token that follows a stock's price (XTSLA, Tesla) is created only by an approved governance
+proposal, never by `TOKEN_DEPLOY`. Its supply is fixed and starts in its own pool, which trades at
+the price the validators vote. `extensions.stock` names the stock.
+See [TOKENIZED_STOCKS.md](TOKENIZED_STOCKS.md).
+
 ## Perps
 
 Any token with a spot market deep enough may have a perp: anyone lists it by the token's address

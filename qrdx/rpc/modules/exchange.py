@@ -184,6 +184,24 @@ class ExchangeModule(RPCModule):
         return mgr.get_nonce(key)
 
     @rpc_method
+    async def getStocks(self) -> List[Dict[str, Any]]:
+        """Every tokenized stock: its voted price, bid and ask, what its pool holds, and whether
+        the pool trades now (docs/TOKENIZED_STOCKS.md)."""
+        from ...exchange import views
+
+        return views.stocks(_manager())
+
+    @rpc_method
+    async def getStock(self, name: str) -> Dict[str, Any]:
+        """One tokenized stock, by the stock (TSLA), its token's symbol (XTSLA) or address."""
+        from ...exchange import views
+
+        found = views.stock(_manager(), name)
+        if found is None:
+            raise RPCError(RPCErrorCode.RESOURCE_NOT_FOUND, f"no tokenized stock {name}")
+        return found
+
+    @rpc_method
     async def getProtocolAddresses(self) -> Dict[str, Any]:
         """Every address the protocol holds balances at: pools, book escrows, the perps holder,
         the backstop vault, vaults, the veto escrow, the bridge, the system wallets."""

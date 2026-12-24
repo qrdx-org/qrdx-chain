@@ -7,7 +7,7 @@
 ## A post-quantum proof-of-stake chain with an integrated exchange
 
 **Version:** 3.5
-**Date:** December 10, 2026
+**Date:** December 24, 2026
 **Node release described:** 3.1.0
 **Authors:** QRDX Foundation Research Team
 **Contact:** research@mail.qrdx.org
@@ -26,7 +26,8 @@ every account, contract, token, and the exchange.
 The chain runs an EVM compatible with Ethereum's wallets and tools, and an exchange in consensus:
 perpetual futures on a zero-sum clearinghouse that settle in US dollars (USDC bridged from
 Ethereum, on mainnet), and spot markets where order books and liquidity pools form one market
-per pair. Creating a token, a pool or a market costs only the gas of its transaction.
+per pair. Creating a token, a pool or a market costs only the gas of its transaction. Tokenized
+stocks, whose price the validators vote, are created only by governance.
 
 A consensus bridge brings tokens from EVM chains. Validators attest deposits and the protocol
 mints them, within limits. A multisig custodian releases withdrawals and refunds the deposits the
@@ -420,11 +421,40 @@ ERC-20/ERC-777 contract, and every NFT collection as ERC-721.
 
 **Creating things costs gas only.** Deploying a token or an NFT collection, creating a pool,
 listing a token perp or opening a vault costs the gas of its transaction: no stake, burn or
-listing fee. A pool's creator may lock QRDX in it, returned when the pool is removed.
+listing fee. A pool's creator may lock QRDX in it, returned when the pool is removed. Tokenized
+stocks are the exception: no one can create one without a passed proposal (§7.5).
 
 **Names are not free**, so the good ones are not all taken for the price of gas. A token's
 ticker is bought at a falling-price auction, as in Hyperliquid's, and the price burned. QNS, the
 QRDX Name Service, rents human-readable names by the year, priced by length, to the treasury.
+
+### 7.5 Tokenized stocks
+
+A tokenized stock is a native token that follows a stock's price: XTSLA follows Tesla.
+
+* **Created only by governance.** A validator proposes the stock and its supply. Two thirds of the
+  stake must approve it, and holders can veto it during the timelock. No other transaction creates
+  one, and no other token can take a listed stock's symbol.
+* **A fixed supply.** The whole supply is created once, into the token's own pool. Nobody is given
+  any, and no key can mint more.
+* **Priced by oracle votes.** Validators vote the stock's price as they vote the perps oracle's,
+  and the stake-weighted median sets the pool's price. A trade of any size gets that price, less
+  the pool's fee. With no current votes, as when the stock market is closed, the pool stops.
+* **Liquidity from buying and selling.** A buyer takes tokens from the pool and leaves dollars. A
+  seller returns tokens and takes dollars. No trade mints or burns a token.
+* **An order book beside it.** The pool and the book form one market, as for any pair (§7.2).
+  Limit orders fill when the voted price reaches them, stops follow that price, and the book stays
+  open when the pool is stopped.
+* **Splits, pauses and closings** are proposals too. A split pauses the pool until a second
+  proposal reopens it at the new price.
+
+**What it is not.** The token is not a share and no shares back it. It gives no dividend, no vote
+and no claim on the company. The pool pays sellers only from what buyers left in it. If buyers put
+in $25,075 for 100 XTSLA at $250 and Tesla doubles, the pool can buy back about 50 of them; the
+rest can be sold only on the order book, at whatever price buyers there offer.
+
+Tokenized stocks are likely to be regulated products in most countries. Mainnet lists none before
+a legal review (§11).
 
 ---
 
@@ -492,6 +522,7 @@ runs before execution, and a veto window lets holders block a proposal. Governan
 
 * spend from a system wallet;
 * list and delist validator-priced perps markets;
+* create tokenized stocks, and pause, split or close them (§7.5);
 * freeze the genesis master controller;
 * approve protocol forks, each by the hash of its definition;
 * pause bridge minting;
@@ -558,6 +589,8 @@ decisions (docs/TOKENOMICS.md).
 * A multi-week soak at production scale across continents. Whether 250 ms slots hold on a global
   validator set is to be measured there.
 * A bug bounty.
+* Legal review of leveraged perpetuals and of tokenized stocks, by region.
+* Tokenized stocks on a live network: they are covered by automated tests only so far.
 
 Mainnet waits on these; the readiness plan is public (docs/MAINNET_READINESS.md).
 
@@ -571,6 +604,7 @@ Mainnet waits on these; the readiness plan is public (docs/MAINNET_READINESS.md)
 |---|---|
 | Perps settled in the collateral a network chose (QRDX, on the testnet) | Perps settle in USD: mainnet in USDC bridged from Ethereum; no network in QRDX (§7.1) |
 | A pool needed a stake of 25 to 250 QRDX; a token perp's listing burned 25 QRDX | Creating anything costs gas only; capital in the market, not a fee, bounds perp listings (§7.4) |
+| No tokenized stocks | Created only by governance, priced by validators' votes, with a fixed supply (§7.5) |
 | A block's header signed the state after its own execution | Block N signs the state after block N−2, with a fee reserve (§4.1) |
 | A slashing proof compared what two headers said | It compares what was signed; second histories are convicted; a proof rides until carried (§4.4) |
 | Governance voting took 7 days | 3 days; forks change parameters too, each from its height (§9) |

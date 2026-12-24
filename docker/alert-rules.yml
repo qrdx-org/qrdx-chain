@@ -186,7 +186,9 @@ groups:
       # This validator's own feed (QRDX_ORACLE_FEED=exchanges) has no fresh price: it votes
       # none. Its node log names the sources failing (rate limits, regional blocks, no route).
       - alert: OracleFeedStale
-        expr: qrdx_oracle_feed_age_seconds > 60
+        # (Not tokenized stocks': their markets are closed most of the week, and a closed
+        # market is not voted: docs/TOKENIZED_STOCKS.md.)
+        expr: qrdx_oracle_feed_age_seconds{symbol!~".*:stock"} > 60
         for: 2m
         labels:
           severity: warning

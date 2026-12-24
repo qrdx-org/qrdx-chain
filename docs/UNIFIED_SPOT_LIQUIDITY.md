@@ -44,6 +44,10 @@ move together. The amount is split so that they end at the same marginal price, 
 cheapest split there is. With one pool the split is exact. With several, the common price is
 found by bisection (40 steps), and the deepest pool takes the exact remainder.
 
+**A tokenized stock's pool** has one price for any size, the validators' (see
+[TOKENIZED_STOCKS.md](TOKENIZED_STOCKS.md)). It is its pair's only pool, and it joins the walk
+like any other, up to what it holds. Its pairs run in Python, not in the native order lane.
+
 **Planned, then executed exactly.** The walk is read-only. It returns the legs:
 - one order-book leg: a size, the worst level it takes, and the resting orders it visits;
 - at most one plan per pool.

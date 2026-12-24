@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from .. import undo
 from ..bridge import (
@@ -28,6 +28,7 @@ from ..bridge import (
     parse_head,
 )
 from ..clearinghouse import Clearinghouse
+from ..stocks import MAX_PRICE, MIN_PRICE, VOTE_SUFFIX, stock_pool
 from ..tokens import (
     TokenError,
     amount as token_amount,
@@ -76,7 +77,8 @@ def load_oracle_committee(self: ExchangeStateManager, genesis_content: Any) -> N
 
 def _op_oracle_vote(self: ExchangeStateManager, tx: ExchangeTransaction) -> ExchangeExecResult:
     """A committee member's USD prices, keyed by market base ("BTC" → BTC-USD-PERP), and
-    other venues' perp prices ("BTC:perp", the mark's third input). Votes only for existing
+    other venues' perp prices ("BTC:perp", the mark's third input), and stocks' prices for
+    their tokens ("TSLA:stock", docs/TOKENIZED_STOCKS.md). Votes only for existing
     markets; each replaces the voter's previous one for that market. A vote may also attest
     bridge deposits (``deposits``, docs/BRIDGE.md): the one that brings a deposit to a
     quorum mints it."""
@@ -121,9 +123,25 @@ def _op_oracle_vote(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exch
                 return ExchangeExecResult(success=False, error=f"deposit: {e}")
     parsed: Dict[str, Decimal] = {}
     perp: Dict[str, Decimal] = {}
+    stocks: Dict[str, Decimal] = {}
     ignored: List[str] = []
+    stocks_active = self._stocks_active()
     for key in sorted(prices):
         base = str(key)
+        if stocks_active and base.endswith(VOTE_SUFFIX):
+            # A tokenized stock's price per share. One not listed is skipped, not refused.
+            stock = base[: -len(VOTE_SUFFIX)]
+            try:
+                price = Decimal(str(prices[key]))
+            except ArithmeticError:
+                price = ZERO
+            if not price.is_finite() or not MIN_PRICE <= price <= MAX_PRICE:
+                return ExchangeExecResult(success=False, error=f"invalid price for {base}")
+            if stock_pool(self.pool_manager, stock) is None:
+                ignored.append(base)
+            else:
+                stocks[stock] = price
+            continue
         is_perp = base.endswith(":perp")
         if is_perp:
             base = base[: -len(":perp")]
@@ -152,7 +170,12 @@ def _op_oracle_vote(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exch
     for market_id, price in perp.items():
         undo.keep_entry(self.perp_votes, market_id)
         self.perp_votes.setdefault(market_id, {})[voter] = (price, now)
+    for stock, price in stocks.items():
+        undo.keep_entry(self.stock_votes, stock)
+        self.stock_votes.setdefault(stock, {})[voter] = (price, now)
     data: Dict[str, Any] = {"markets": sorted(parsed)}
+    if stocks:
+        data["stocks"] = sorted(stocks)
     if perp:
         data["perp_prices"] = sorted(perp)
     if ignored:
@@ -474,29 +497,45 @@ def apply_oracle_votes(self: ExchangeStateManager, now) -> None:
     committee = self._oracle_members()
     if not committee:
         return
+    markets = self.clearinghouse.markets
+
+    def voted(market_id: str):
+        # (A token perp: its spot market prices it.)
+        m = markets.get(market_id)
+        return None if m is None or Clearinghouse.contained(m) else m
+
+    def oracle(market_id: str) -> Optional[Tuple[Decimal, Decimal]]:
+        m = voted(market_id)
+        return None if m is None else (m.oracle_price, m.oracle_time)
+
+    def external(market_id: str) -> Optional[Tuple[Decimal, Decimal]]:
+        m = voted(market_id)
+        return None if m is None else (m.external_price, m.external_time)
+
+    def share(stock: str) -> Optional[Tuple[Decimal, Decimal]]:
+        pool = stock_pool(self.pool_manager, stock)
+        return None if pool is None else (pool.state.share_price, pool.state.share_time)
+
     self.oracle_votes = self._aggregate_votes(
-        self.oracle_votes,
-        committee,
-        now,
-        self.clearinghouse.set_oracle_price,
-        lambda m: (m.oracle_price, m.oracle_time),
+        self.oracle_votes, committee, now, self.clearinghouse.set_oracle_price, oracle
     )
     self.perp_votes = self._aggregate_votes(
-        self.perp_votes,
-        committee,
-        now,
-        self.clearinghouse.set_external_perp_price,
-        lambda m: (m.external_price, m.external_time),
+        self.perp_votes, committee, now, self.clearinghouse.set_external_perp_price, external
     )
+    if self.stock_votes:
+        self.stock_votes = self._aggregate_votes(
+            self.stock_votes, committee, now, self._set_stock_price, share
+        )
 
 
 def _aggregate_votes(
     self: ExchangeStateManager, all_votes, committee, now: Decimal, apply, current
 ) -> Dict[str, Any]:
-    """Per market: drop votes older than the window or from non-members; when the fresh
+    """Per market (or stock): drop votes older than the window or from non-members; when the fresh
     ones carry a majority of the committee's stake and number at least ORACLE_MIN_VOTERS
     (or the whole committee), ``apply`` their stake-weighted (lower) median — moved at most
-    ORACLE_MAX_STEP_BPS a second of block time from the current price (``current``), so a
+    ORACLE_MAX_STEP_BPS a second of block time from the current price (``current``: it and when
+    it was set, or None for a key votes do not price), so a
     captured or mistaken majority can only walk the price, while the circuit breaker
     watches. Votes outside ORACLE_OUTLIER_BAND_BPS of the median are recorded against
     their validators. Returns the votes kept."""
@@ -516,11 +555,11 @@ def _aggregate_votes(
         }
         if votes:
             kept[market_id] = votes
-        if market_id not in self.clearinghouse.markets or len(votes) < max(1, min_voters):
+        if len(votes) < max(1, min_voters):
             continue
-        m = self.clearinghouse.markets[market_id]
-        if Clearinghouse.contained(m):
-            continue  # a token perp: its spot market prices it
+        priced = current(market_id)
+        if priced is None:
+            continue
         weighted = sorted((price, committee[v]) for v, (price, _t) in votes.items())
         weight = sum((w for _p, w in weighted), ZERO)
         if weight * 2 <= total:
@@ -536,7 +575,7 @@ def _aggregate_votes(
             for v in sorted(votes):
                 if abs(votes[v][0] - median) > median * band:
                     self.oracle_outliers[v] = self.oracle_outliers.get(v, 0) + 1
-        prev, prev_time = current(self.clearinghouse.markets[market_id])
+        prev, prev_time = priced
         if step > 0 and prev > 0 and prev_time > 0 and now > prev_time:
             bound = step * (now - prev_time)
             lo, hi = prev * (1 - min(bound, Decimal("0.99"))), prev * (1 + bound)
@@ -567,6 +606,11 @@ def oracle_state(self: ExchangeStateManager) -> Any:
             state["perp"] = {
                 m: {v: [str(p), str(t)] for v, (p, t) in sorted(vs.items())}
                 for m, vs in sorted(self.perp_votes.items())
+            }
+        if self.stock_votes:
+            state["stocks"] = {
+                m: {v: [str(p), str(t)] for v, (p, t) in sorted(vs.items())}
+                for m, vs in sorted(self.stock_votes.items())
             }
     return state
 

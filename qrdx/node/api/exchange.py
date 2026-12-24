@@ -368,6 +368,15 @@ async def get_markets(kind: Optional[str] = None):
     return {"ok": True, "result": views.market_tickers(ExchangeStateManager.get_instance(), kind)}
 
 
+@app.get("/get_stocks")
+async def get_stocks():
+    """Every tokenized stock: its voted price, bid and ask, what its pool holds, and whether the
+    pool trades now (docs/TOKENIZED_STOCKS.md)."""
+    from qrdx.exchange import ExchangeStateManager, views
+
+    return {"ok": True, "result": views.stocks(ExchangeStateManager.get_instance())}
+
+
 @app.get("/get_ticker")
 async def get_ticker(market: str):
     """One market's ticker. ``market`` is a spot pair ``base:quote`` (addresses, unique

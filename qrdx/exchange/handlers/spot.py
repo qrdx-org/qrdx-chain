@@ -98,6 +98,12 @@ def _op_create_pool(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exch
 
     for asset in (self.canonical_asset(p["token0"]), self.canonical_asset(p["token1"])):
         t = self.tokens.peek(asset)
+        if t is not None and t.stock:
+            # One pool, at the validators' price (docs/TOKENIZED_STOCKS.md).
+            return ExchangeExecResult(
+                success=False,
+                error=f"{t.symbol} is a tokenized stock: it has its own pool, and no other",
+            )
         if t is not None and (t.fee_enabled or t.non_transferable):
             # Spot moves are exact (a pool's reserves, a book's escrow): a fee withheld
             # on the way in would break their accounting; a soulbound token cannot move.
@@ -666,7 +672,7 @@ def pair_quotes(
     asks = [book.best_ask] if book is not None and book.best_ask is not None else []
     base, quote = pair.split(":", 1)
     for pool in self.pool_manager.get_pools_for_pair(base, quote):
-        if pool.is_paused:
+        if not pool.open_at(self._block_clock()):
             continue
         f = pool.state.fee_tier.rate
         down, up = pool.liquid_sqrt(True), pool.liquid_sqrt(False)

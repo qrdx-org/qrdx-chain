@@ -340,6 +340,10 @@ def _op_gov_execute(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exch
             result.update(self._delist_market(result["market_id"], result.get("price")))
         if result.get("executed") and result.get("action") == "list_market":
             result.update(self._list_market(result))
+        if result.get("executed") and result.get("action") == "list_stock":
+            result.update(self._list_stock(result))
+        if result.get("executed") and result.get("action") == "update_stock":
+            result.update(self._update_stock(result))
         if result.get("executed") and result.get("action") == "bridge_mint_pause":
             self.bridge.set_mint_paused(result["paused"], self._current_block_height)
         if result.get("executed") and result.get("action") == "declare_quantum_emergency":

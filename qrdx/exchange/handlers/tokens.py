@@ -129,6 +129,9 @@ def _op_token_deploy(self: ExchangeStateManager, tx: ExchangeTransaction) -> Exc
     p = tx.params
     symbol = str(p.get("symbol", ""))
     address = self.derive_token_address(tx.sender, tx.nonce, symbol)
+    refused = self._refuse_stock_name(symbol, address)
+    if refused:
+        return ExchangeExecResult(success=False, error=f"TOKEN_DEPLOY: {refused}")
     try:
         token = self.tokens.deploy(
             address,
@@ -423,6 +426,9 @@ def _op_token_update_metadata(
             # A ticker's token keeps its symbol: renamed, it would show one asset's symbol
             # under another's ticker (docs/HYPERLIQUID_PARITY.md 11).
             raise TokenError(f"the token holds the ticker {ticker}: its symbol stays")
+        refused = self._refuse_stock_name(p.get("symbol"))
+        if refused:
+            raise TokenError(refused)
         t = self.tokens.update_metadata(str(p["token_address"]), tx.sender, p)
     except (TokenError, KeyError) as e:
         return ExchangeExecResult(success=False, error=f"TOKEN_UPDATE_METADATA: {e}")

@@ -483,6 +483,13 @@ FEATURES: Dict[str, str] = {
         "PERP_MARKET_MIN_LIQUIDITY, that the proposer's collateral puts in the new market's "
         "vault when it executes. The protocol quotes the vault on the book."
     ),
+    "tokenized_stocks": (
+        "Governance may list tokenized stocks (docs/TOKENIZED_STOCKS.md): list_stock creates a "
+        "stock's token once, its whole fixed supply in a pool of its own that trades at the "
+        "price the validators vote for the stock (TSLA:stock in an ORACLE_VOTE), and "
+        "update_stock pauses, resumes, splits or winds one down. No other transaction creates a "
+        "stock token, pools one, or takes a listed one's symbol."
+    ),
 }
 
 # The rules a network created by this release has from genesis unless its spec says otherwise
@@ -500,6 +507,7 @@ GENESIS_DEFAULT_FEATURES: Tuple[str, ...] = (
     "binary_exchange_txs",
     "two_block_deferral",
     "perp_market_liquidity",
+    "tokenized_stocks",
 )
 
 

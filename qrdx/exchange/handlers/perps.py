@@ -762,6 +762,10 @@ def _token_perp_asset(self: ExchangeStateManager, raw: str) -> str:
         t = self.tokens.get(raw.strip())
         if t is None:
             raise ValueError(f"no on-chain token at {raw}: a token perp names its token by address")
+        if t.stock:
+            raise ValueError(
+                f"{t.symbol} is a tokenized stock, priced by votes: no perp is priced off its pool"
+            )
         asset = t.address
     if asset == self._settlement_asset():
         raise ValueError("perps settle in this asset: it has no price in itself")

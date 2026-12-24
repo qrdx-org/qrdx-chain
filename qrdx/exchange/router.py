@@ -237,6 +237,8 @@ class UnifiedRouter:
         for pool in sorted((p for p in pools if p is not None), key=lambda p: p.state.id):
             if {pool.state.token0, pool.state.token1} != {token_in, token_out}:
                 continue
+            if not pool.open_at(self.clock()):
+                continue
             try:
                 plan = pool.quote(amount_in, zero_for_one=(token_in == pool.state.token0))
             except ValueError:
@@ -373,10 +375,13 @@ class UnifiedRouter:
         ob = self._order_books.get(pair) if book else None
         candidates_pools = []
         if pools:
+            now = self.clock()
             for pool in sorted(
                 self.pool_manager.get_pools_for_pair(base, quote), key=lambda p: p.state.id
             ):
-                if pool.is_paused or (pool_ids is not None and pool.state.id not in pool_ids):
+                if not pool.open_at(now) or (
+                    pool_ids is not None and pool.state.id not in pool_ids
+                ):
                     continue
                 if (pool.state.token0, pool.state.token1) != (base, quote):
                     continue
@@ -594,7 +599,7 @@ class UnifiedRouter:
             plan = state[pid]["plan"]
             if plan is None or plan.amount_out <= 0:
                 continue  # (it only crossed empty ranges: nothing to apply)
-            end = (plan.sqrt_price / Q96) ** 2
+            end = state[pid]["pool"].end_price(plan)
             legs.append(
                 Leg(
                     FillSource.AMM,

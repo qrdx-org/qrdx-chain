@@ -174,6 +174,9 @@ class NativeToken:
     # The deployer's advisory flag that the token stays tradable after the Doomsday Protocol
     # (docs/QUANTUM_MIGRATION.md): backed by locked classical assets. Part of the token's record.
     post_doomsday_trade: bool = False
+    # A tokenized stock (qrdx/exchange/stocks.py): the stock it follows. Governance's alone to
+    # set — no deploy parameter does.
+    stock: str = ""
 
     def fee_config(self, height: int) -> Tuple[int, Optional[Decimal]]:
         """The transfer-fee rate and cap in force at ``height``."""
@@ -234,6 +237,8 @@ class NativeToken:
             ext["default_operators"] = list(self.default_operators)
         if self.post_doomsday_trade:
             ext["post_doomsday_trade"] = True
+        if self.stock:
+            ext["stock"] = self.stock
         return ext
 
     def summary(self) -> Dict[str, Any]:
@@ -284,6 +289,13 @@ class NativeToken:
             add("metadata", self.metadata_authority, "can change its name, symbol and links")
         if self.non_transferable:
             add("non_transferable", None, "holders cannot transfer it")
+        if self.stock:
+            add(
+                "stock_price",
+                "governance",
+                f"follows {self.stock}'s price as the validators vote it: not a share or a claim "
+                "on one, and its pool can run out of money to buy it back",
+            )
         return powers
 
     def canonical_extensions(self) -> Optional[List[Any]]:
@@ -420,6 +432,7 @@ class TokenRegistry:
         mint_authority: Any = None,
         freeze_authority: Any = None,
         extensions: Optional[Dict[str, Any]] = None,
+        stock: str = "",
     ) -> NativeToken:
         address = str(address).lower()
         if address in self.tokens:
@@ -450,6 +463,7 @@ class TokenRegistry:
             mint_authority=minter,
             freeze_authority=optional_address(freeze_authority),
             created_height=int(height),
+            stock=stock,
         )
         _apply_extensions(token, dict(extensions or {}), str(creator))
         self.tokens[address] = token

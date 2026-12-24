@@ -6,6 +6,7 @@ Reads need only a node. Writes are exchange transactions signed with the wallet'
 key and gossiped to every node (see ``qrdx-wallet perp``); ``--wait`` prints the receipt.
 
     qrdx-wallet spot pools
+    qrdx-wallet spot stocks
     qrdx-wallet spot quote 0xIN… 0xOUT… 100
     qrdx-wallet spot swap wallet.json 0xIN… 0xOUT… 100 --slippage 0.5 --wait
     qrdx-wallet spot add-liquidity wallet.json <pool_id> -6000 6000 --amount0 10 --amount1 10
@@ -54,6 +55,30 @@ def pools_cmd(pair, node, as_json):
             + f"  {p['token0']} / {p['token1']}  price {p['price']}  "
             f"liquidity {p['liquidity']}  fee {Decimal(p['fee_rate']) * 100}%  "
             f"{p['positions']} position(s)"
+        )
+
+
+@spot.command("stocks")
+@node_option
+@json_option
+def stocks_cmd(node, as_json):
+    """Tokenized stocks: price, bid and ask, what each pool can sell and pay back."""
+    rows = rpc(node, "exchange_getStocks", [])
+    if as_json:
+        click.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        click.echo("No tokenized stocks.")
+    for s in rows:
+        state = "trading" if s["trading"] else (s["status"] if s["status"] != "open" else "closed")
+        click.echo(
+            click.style(s["symbol"], bold=True)
+            + f"  {s['underlying']}  {state}  price {s['price'] or '-'}  "
+            f"bid {s['bid'] or '-'}  ask {s['ask'] or '-'}"
+        )
+        click.echo(
+            f"    pool sells up to {s['tokens_available']} {s['symbol']}, "
+            f"pays up to {s['settlement_available']}  token {s['token_address']}"
         )
 
 

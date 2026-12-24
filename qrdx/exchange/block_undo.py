@@ -43,6 +43,7 @@ MANAGER_FIELDS: Tuple[str, ...] = (
     "oracle_votes",
     "oracle_vote_seqs",
     "perp_votes",
+    "stock_votes",
     "oracle_outliers",
     "oracle_excluded",
     "fee_tokens",

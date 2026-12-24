@@ -10,6 +10,16 @@ Where a validator's oracle votes come from (docs/PERPS_CLEARINGHOUSE.md §8).
                                 refreshed in the background (production)
     (unset)                     this validator does not vote
 
+A tokenized stock (docs/TOKENIZED_STOCKS.md) is priced under the key "TSLA:stock": in a file or
+static feed as any other; under ``exchanges``, from the market-data services the operator has a
+key for (none is public without one):
+
+    QRDX_STOCK_FINNHUB_KEY                              Finnhub
+    QRDX_STOCK_ALPACA_KEY, QRDX_STOCK_ALPACA_SECRET     Alpaca (the IEX feed)
+
+A last trade older than STOCK_TRADE_MAX_AGE is no price: a closed market gets no vote, and the
+stock's pool stops until it opens.
+
 A vote is an INPUT to consensus, like a transaction: it need not be deterministic, and a node
 whose feed fails simply does not vote. The chain aggregates the committee's votes
 deterministically — a stake-weighted median, so a minority of wrong feeds cannot move it.
@@ -43,10 +53,15 @@ def _positive(value) -> Optional[Decimal]:
 # A vote key for a market's external perp price ("BTC:perp"): the median of other venues'
 # perpetuals, the mark price's third input (exchange/clearinghouse.py ``_refresh_mark``).
 PERP_SUFFIX = ":perp"
+# A vote key for a tokenized stock ("TSLA:stock"), and the oldest last trade that prices one.
+STOCK_SUFFIX = ":stock"
+STOCK_TRADE_MAX_AGE = 60.0
 
 
 def underlying(base: str) -> str:
     """qBTC → BTC: a bridged asset is priced as what it bridges (its perp key likewise)."""
+    if base.endswith(STOCK_SUFFIX):
+        return base
     if base.endswith(PERP_SUFFIX):
         return underlying(base[: -len(PERP_SUFFIX)]) + PERP_SUFFIX
     return base[1:] if len(base) > 1 and base[0] == "q" and base[1:].isupper() else base
@@ -117,6 +132,52 @@ _PERP_EXCHANGES: List[Callable[[str], tuple]] = [
 ]
 
 
+def _recent(price: Any, traded_at: float) -> Any:
+    """A stock's last trade, if the market traded it just now (it is closed otherwise)."""
+    age = time.time() - traded_at
+    if age > STOCK_TRADE_MAX_AGE:
+        raise StaleQuote(f"last traded {int(age)} s ago: its market is closed")
+    return price
+
+
+class StaleQuote(Exception):
+    """The source answered, but its price is not current."""
+
+
+def _iso_time(text: str) -> float:
+    """Seconds since the epoch of an RFC 3339 UTC time (nanoseconds dropped)."""
+    from datetime import datetime, timezone
+
+    whole = str(text).split(".")[0].rstrip("Z")
+    return datetime.fromisoformat(whole).replace(tzinfo=timezone.utc).timestamp()
+
+
+def _stock_sources() -> List[Callable[[str], tuple]]:
+    """The stock sources this validator has keys for: symbol → (url, read, headers). Keys go in
+    headers, never in a URL, which errors and logs repeat."""
+    sources: List[Callable[[str], tuple]] = []
+    finnhub = os.getenv("QRDX_STOCK_FINNHUB_KEY", "").strip()
+    if finnhub:
+        sources.append(
+            lambda s: (
+                f"https://finnhub.io/api/v1/quote?symbol={s}",
+                lambda j: _recent(j["c"], float(j["t"])),
+                {"X-Finnhub-Token": finnhub},
+            )
+        )
+    alpaca = os.getenv("QRDX_STOCK_ALPACA_KEY", "").strip()
+    secret = os.getenv("QRDX_STOCK_ALPACA_SECRET", "").strip()
+    if alpaca and secret:
+        sources.append(
+            lambda s: (
+                f"https://data.alpaca.markets/v2/stocks/{s}/trades/latest?feed=iex",
+                lambda j: _recent(j["trade"]["p"], _iso_time(j["trade"]["t"])),
+                {"APCA-API-KEY-ID": alpaca, "APCA-API-SECRET-KEY": secret},
+            )
+        )
+    return sources
+
+
 class ExchangePriceFeed(PriceFeed):
     """Median of the exchanges that answered, per asset, refreshed every ``interval`` seconds in
     a background thread so block production never waits on the network. Prices older than
@@ -150,6 +211,7 @@ class ExchangePriceFeed(PriceFeed):
         #                "until": no request before this time}
         self._sources: Dict[str, Dict[str, Any]] = {}
         self._warned_at = 0.0
+        self._stock_sources = _stock_sources()
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="oracle-fetch")
         if start:  # (a test runs rounds itself)
             threading.Thread(target=self._run, daemon=True, name="oracle-feed").start()
@@ -180,7 +242,7 @@ class ExchangePriceFeed(PriceFeed):
                 },
             }
 
-    def _fetch(self, url: str, read) -> Optional[Decimal]:
+    def _fetch(self, url: str, read, headers: Optional[Dict[str, str]] = None) -> Optional[Decimal]:
         """One source's price, or None; records how the source answered."""
         from urllib.parse import urlparse
 
@@ -195,7 +257,8 @@ class ExchangePriceFeed(PriceFeed):
         retry_after = 0.0
         price = None
         try:
-            r = httpx.get(url, timeout=self.timeout)
+            extra: Dict[str, Any] = {"headers": headers} if headers else {}
+            r = httpx.get(url, timeout=self.timeout, **extra)
             if r.status_code in (403, 418, 429, 451) or r.status_code >= 500:
                 error = f"HTTP {r.status_code}"
                 try:
@@ -207,6 +270,8 @@ class ExchangePriceFeed(PriceFeed):
                 price = _positive(read(r.json()))
                 if price is None:
                     error = "no price in the answer"
+        except StaleQuote as e:  # (the source is well: asked again next round)
+            logger.debug("oracle feed: %s: %s", url, e)
         except Exception as e:  # noqa: BLE001 — a source's failure is that source's
             error = f"{type(e).__name__}: {e}"[:200]
         with self._lock:
@@ -229,6 +294,11 @@ class ExchangePriceFeed(PriceFeed):
             wanted = sorted(self._wanted)
         asks = []
         for symbol in wanted:
+            if symbol.endswith(STOCK_SUFFIX):
+                for source in self._stock_sources:
+                    url, read, headers = source(symbol[: -len(STOCK_SUFFIX)])
+                    asks.append((symbol, self._pool.submit(self._fetch, url, read, headers)))
+                continue
             perp = symbol.endswith(PERP_SUFFIX)
             asset = symbol[: -len(PERP_SUFFIX)] if perp else symbol
             for endpoint in _PERP_EXCHANGES if perp else _EXCHANGES:
@@ -246,8 +316,13 @@ class ExchangePriceFeed(PriceFeed):
         with self._lock:
             for symbol, qs in quotes.items():
                 self._cache[symbol] = (statistics.median(qs), now)
+            # (A stock with no fresh price is a closed market, most hours of the week: no
+            # warning, unless this validator has no source for stocks at all.)
             stale = [
-                s for s in wanted if s not in self._cache or now - self._cache[s][1] > self.max_age
+                s
+                for s in wanted
+                if (s not in self._cache or now - self._cache[s][1] > self.max_age)
+                and not (s.endswith(STOCK_SUFFIX) and self._stock_sources)
             ]
             sources = {h: v.get("error") for h, v in self._sources.items() if v.get("error")}
         if stale and now - self._warned_at >= self.WARN_EVERY:

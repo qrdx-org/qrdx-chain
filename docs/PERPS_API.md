@@ -340,6 +340,7 @@ fees only while the price is inside its range.
 
 | REST | JSON-RPC | what |
 |---|---|---|
+| `GET /get_stocks` | `exchange_getStocks`, `exchange_getStock(name)` | tokenized stocks: voted price, bid, ask, status, whether the pool trades now, what it can sell and pay (docs/TOKENIZED_STOCKS.md) |
 | `GET /get_pools?token_a=&token_b=` | `exchange_getPools` | pools (all, or a pair's): price, tick, active liquidity, fee tier, tick spacing, protocol fees, volume, `holder_address` |
 | `GET /get_pool?pool_id=&twap_window=` | `exchange_getPool` | one pool + its initialized ticks + positions; `twap_window` (seconds) adds the time-weighted price |
 | `GET /get_swap_quote?token_in=&token_out=&amount_in=&sender=&venue=&pool_id=` | `exchange_quoteSwap` | the exact fill: `source`, `pool_id`, `amount_in` used, `amount_out`, `fee`, `execution_price` (in per out), `price_before` / `price_after` / `price_impact` (pools) |

@@ -106,6 +106,7 @@ SAFE_MODULES: frozenset = frozenset(
         "qrdx.exchange.qns",
         "qrdx.exchange.router",
         "qrdx.exchange.state_manager",
+        "qrdx.exchange.stocks",
         "qrdx.exchange.tokens",
         "qrdx.exchange.trading",
         "qrdx.exchange.transactions",

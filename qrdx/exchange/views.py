@@ -146,8 +146,10 @@ def _same(a: str, b: str) -> bool:
 
 
 def pool_summary(mgr, pool) -> Dict[str, Any]:
+    from .stocks import StockPool, summary
+
     st = pool.state
-    return {
+    out = {
         "pool_id": st.id,
         "token0": st.token0,
         "token1": st.token1,
@@ -167,6 +169,26 @@ def pool_summary(mgr, pool) -> Dict[str, Any]:
         "holder_address": mgr.pool_holder_address(st.id),
         "paused": pool.is_paused,
     }
+    if isinstance(pool, StockPool):  # priced by votes, not a curve (docs/TOKENIZED_STOCKS.md)
+        out.update(pool_type="STOCK", stock=summary(pool, mgr._block_clock()))
+    return out
+
+
+def stocks(mgr) -> List[Dict[str, Any]]:
+    """Every tokenized stock: its price, what its pool can sell and pay, whether it trades now
+    (docs/TOKENIZED_STOCKS.md)."""
+    from .stocks import stock_pools, summary
+
+    return [summary(p, mgr._block_clock()) for p in stock_pools(mgr.pool_manager)]
+
+
+def stock(mgr, name: str) -> Optional[Dict[str, Any]]:
+    """One tokenized stock, by the stock (TSLA), its token's symbol (XTSLA) or address."""
+    want = str(name).strip()
+    for s in stocks(mgr):
+        if want.upper() in (s["underlying"], s["symbol"]) or want.lower() == s["token_address"]:
+            return s
+    return None
 
 
 def pools(
@@ -237,6 +259,7 @@ def liquidity_quote(
     if p is None:
         return None
     lower, upper = int(tick_lower), int(tick_upper)
+    p._check_range(lower, upper)
     if liquidity is not None:
         L = Decimal(str(liquidity))
         if L <= 0:

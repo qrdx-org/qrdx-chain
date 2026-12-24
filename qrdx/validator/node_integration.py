@@ -1364,7 +1364,7 @@ class ValidatorNode:
     async def _oracle_vote(self):
         """This validator's vote, when it sits on the oracle committee: USD prices from its feed
         (QRDX_ORACLE_FEED) for every perp market, other venues' perp prices for them
-        ("<base>:perp"), and the bridge deposits its watcher (QRDX_BRIDGE_SOURCES) has seen and
+        ("<base>:perp"), tokenized stocks' share prices ("<stock>:stock"), and the bridge deposits its watcher (QRDX_BRIDGE_SOURCES) has seen and
         the chain has not minted (docs/BRIDGE.md). Its nonce is the current slot — a vote's own
         sequence, not the account's exchange nonce. None when it has nothing to vote."""
         if self.wallet is None:
@@ -1403,7 +1403,16 @@ class ValidatorNode:
         # The oracle price, and other venues' perp price where the feed has one (the mark's
         # third input).
         wanted = bases + [b + PERP_SUFFIX for b in bases]
-        got = self._price_feed.prices(wanted) if bases and self._price_feed is not None else {}
+        # And the tokenized stocks' (docs/TOKENIZED_STOCKS.md): one whose market is closed has no
+        # price in the feed, so no vote, and its pool stops.
+        from ..exchange.stocks import PAUSED, VOTE_SUFFIX, stock_pools
+
+        wanted += [
+            p.state.underlying + VOTE_SUFFIX
+            for p in stock_pools(mgr.pool_manager)
+            if p.state.status != PAUSED and p.state.final_price <= 0
+        ]
+        got = self._price_feed.prices(wanted) if wanted and self._price_feed is not None else {}
         keys = [k for k in wanted if k in got]
         limit = ExchangeStateManager.MAX_VOTE_PRICES
         if len(keys) > limit:

@@ -16,7 +16,7 @@ Verified live (2026-10-09, 4-node testnet, S22 33/33):
 - **Fork approval:** approval was driven on chain in the upgrade rehearsal
   (docs/PROTOCOL_UPGRADES.md).
 
-It governs seven things:
+It governs nine things:
 
 | Action | Effect when executed |
 |---|---|
@@ -25,6 +25,8 @@ It governs seven things:
 | `approve_fork` | authorises a fork scheduled in the chain spec to activate (docs/PROTOCOL_UPGRADES.md) |
 | `delist_market` | settles a perp market for good: `{market_id, price?}` — below |
 | `list_market` | lists a perp market the validators price, an off-chain asset by its symbol: `{base_token, liquidity, liquidity_profit_share?, max_leverage?, sz_decimals?}` (docs/HYPERLIQUID_PARITY.md 8). `liquidity` (at least `PERP_MARKET_MIN_LIQUIDITY`, rule `perp_market_liquidity`) is the market's book at the proposer's cost: that much of the proposer's perps collateral goes into the market's liquidity vault when the listing executes; an execution the proposer cannot fund fails and may be retried within the window (docs/TRADING_FEATURES.md §14). Never `QRDX` or an address: a perp on an on-chain token is a token perp, which anyone lists by the token's address (13) |
+| `list_stock` | creates a tokenized stock, the only way one is created: `{stock, name, supply, fee_tier?, shares_per_token?}` (docs/TOKENIZED_STOCKS.md; rule `tokenized_stocks`) |
+| `update_stock` | pauses, reopens or closes a stock's pool, `{stock, status, price?}`, or changes the shares its token follows after a split, `{stock, shares_per_token}`, which pauses it |
 | `bridge_mint_pause` | pauses (`{paused: true}`) or resumes (`{paused: false}`) minting bridged deposits. Held deposits keep their attestations and mint once resumed, within their window; past it they are refunded (docs/BRIDGE.md "Guardrails") |
 | `declare_quantum_emergency` | triggers the Doomsday Protocol, `{reason}` (≤ 200 characters): ECDSA keys stop signing, the bridge stops (docs/QUANTUM_MIGRATION.md). For evidence the canaries do not show; a canary's proven spend needs no proposal. No proposal undoes it: recovery is a protocol upgrade |
 

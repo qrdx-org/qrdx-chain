@@ -39,6 +39,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import native_book, undo
 from .handlers.common import ExchangeExecResult
 from .orderbook import _CTX
+from .stocks import ADDRESS_PREFIX as STOCK_ADDRESS_PREFIX
 from .transactions import (
     EXCHANGE_GAS_COSTS,
     EXCHANGE_GAS_PER_MAKER,
@@ -287,6 +288,8 @@ class _Pairs:
             pair = self.mgr._canonical_pair(raw)
             book = self.mgr._order_books.get(pair)
             ok = type(book) is native_book.NativeSpotBook and book.maker_guard is None
+            # A stock's pool sells at the voted price, not along a curve: Python's.
+            ok = ok and not pair.startswith(STOCK_ADDRESS_PREFIX)
             self.canonical[raw] = pair if ok else None
         return self.canonical[raw]
 

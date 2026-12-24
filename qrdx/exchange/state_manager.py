@@ -47,6 +47,7 @@ from .handlers import (
     perps as _perps,
     spot as _spot,
     staking as _staking,
+    stocks as _stocks,
     tokens as _tokens,
     trading as _trading,
 )
@@ -153,6 +154,8 @@ class ExchangeStateManager:
         self.oracle_vote_seqs: Dict[str, int] = {}
         # Votes for other venues' perp price, per market (the mark price's third input).
         self.perp_votes: Dict[str, Dict[str, Tuple[Decimal, Decimal]]] = {}
+        # Votes for tokenized stocks' prices, by stock ("TSLA"): qrdx/exchange/stocks.py.
+        self.stock_votes: Dict[str, Dict[str, Tuple[Decimal, Decimal]]] = {}
         # validator → how many of its applied votes fell outside ORACLE_OUTLIER_BAND_BPS of the
         # median (docs/CONSENSUS_ROADMAP.md 5): a public record penalties can build on.
         self.oracle_outliers: Dict[str, int] = {}
@@ -1462,6 +1465,7 @@ class ExchangeStateManager:
             "oracle_votes": copy.deepcopy(self.oracle_votes),
             "oracle_vote_seqs": dict(self.oracle_vote_seqs),
             "perp_votes": copy.deepcopy(self.perp_votes),
+            "stock_votes": copy.deepcopy(self.stock_votes),
             "oracle_outliers": dict(self.oracle_outliers),
             "oracle_excluded": set(self.oracle_excluded),
             "tokens": copy.deepcopy(self.tokens),
@@ -1521,6 +1525,7 @@ class ExchangeStateManager:
         self.oracle_votes = copy.deepcopy(snapshot.get("oracle_votes", {}))
         self.oracle_vote_seqs = dict(snapshot.get("oracle_vote_seqs", {}))
         self.perp_votes = copy.deepcopy(snapshot.get("perp_votes", {}))
+        self.stock_votes = copy.deepcopy(snapshot.get("stock_votes", {}))
         self.oracle_outliers = dict(snapshot.get("oracle_outliers", {}))
         self.oracle_excluded = set(snapshot.get("oracle_excluded", set()))
 
@@ -1902,6 +1907,13 @@ class ExchangeStateManager:
     _op_gov_vote = _staking._op_gov_vote
     _op_gov_veto = _staking._op_gov_veto
     _op_gov_execute = _staking._op_gov_execute
+
+    # tokenized stocks (handlers/stocks.py)
+    _stocks_active = _stocks._stocks_active
+    _list_stock = _stocks._list_stock
+    _update_stock = _stocks._update_stock
+    _set_stock_price = _stocks._set_stock_price
+    _refuse_stock_name = _stocks._refuse_stock_name
 
     # oracle (handlers/oracle.py)
     load_oracle_committee = _oracle.load_oracle_committee

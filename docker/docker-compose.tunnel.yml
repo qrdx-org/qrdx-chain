@@ -267,6 +267,10 @@ services:
       QRDX_RPC_ADMIN_TOKEN: "${QRDX_RPC_ADMIN_TOKEN:-}"
 
       QRDX_ORACLE_FEED: "exchanges"
+      # Keys for stock prices, to vote on tokenized stocks (docs/TOKENIZED_STOCKS.md).
+      QRDX_STOCK_FINNHUB_KEY: "${QRDX_STOCK_FINNHUB_KEY:-}"
+      QRDX_STOCK_ALPACA_KEY: "${QRDX_STOCK_ALPACA_KEY:-}"
+      QRDX_STOCK_ALPACA_SECRET: "${QRDX_STOCK_ALPACA_SECRET:-}"
       # The perp collateral token is a network parameter: genesis-init writes it into the
       # chain spec (see that service), and the node reads it from there.
 

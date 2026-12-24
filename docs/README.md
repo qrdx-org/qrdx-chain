@@ -64,6 +64,8 @@ are kept in [archive/](archive/) for their history; none of them describes the c
 
 - [PERPS_CLEARINGHOUSE.md](PERPS_CLEARINGHOUSE.md): perpetuals.
 - [UNIFIED_SPOT_LIQUIDITY.md](UNIFIED_SPOT_LIQUIDITY.md): one market per pair, book and pools.
+- [TOKENIZED_STOCKS.md](TOKENIZED_STOCKS.md): stocks' tokens, listed by governance and priced by
+  votes.
 - [TRADING_FEATURES.md](TRADING_FEATURES.md): order types, triggers, TWAP, agents, vaults, fees.
 - [HYPERLIQUID_PARITY.md](HYPERLIQUID_PARITY.md): the features added to match Hyperliquid.
 - [PERPS_API.md](PERPS_API.md): the API for wallets and apps.

@@ -12,6 +12,8 @@ are exchange transactions signed with the wallet's post-quantum key.
     qrdx-wallet gov propose-freeze validator.json
     qrdx-wallet gov propose-fork validator.json randao
     qrdx-wallet gov propose-listing validator.json SOL --liquidity 20000
+    qrdx-wallet gov propose-stock validator.json TSLA --name Tesla --supply 1000000
+    qrdx-wallet gov propose-stock-update validator.json TSLA --status paused
     qrdx-wallet gov vote validator.json 3 yes
     qrdx-wallet gov veto holder.json 3 50000
     qrdx-wallet gov execute any.json 3
@@ -228,6 +230,82 @@ def propose_listing_cmd(
         yes,
         group="gov",
     )
+
+
+@gov.command("propose-stock")
+@click.argument("wallet_file", type=click.Path(exists=True))
+@click.argument("stock")
+@click.option("--name", required=True, help="The token's name, e.g. Tesla")
+@click.option("--supply", required=True, help="All the tokens there will ever be")
+@click.option(
+    "--fee-tier",
+    type=click.Choice(["100", "500", "3000", "10000"]),
+    default="3000",
+    show_default=True,
+    help="The pool's fee each way, in millionths",
+)
+@click.option("--shares-per-token", default="1", show_default=True)
+@memo_option
+@node_option
+@wait_option
+@yes_option
+def propose_stock_cmd(
+    wallet_file, stock, name, supply, fee_tier, shares_per_token, memo, node, wait, yes
+):
+    """Propose a tokenized stock: STOCK's symbol (TSLA) names its token (XTSLA), whose whole
+    supply goes into a pool that trades at the price the validators vote
+    (docs/TOKENIZED_STOCKS.md)."""
+    params = {
+        "action": "list_stock",
+        "stock": stock.upper(),
+        "name": name,
+        "supply": str(Decimal(supply)),
+        "fee_tier": int(fee_tier),
+        "shares_per_token": str(Decimal(shares_per_token)),
+        "memo": memo,
+    }
+    _send(
+        node,
+        wallet_file,
+        "GOV_PROPOSE",
+        params,
+        f"Propose: list X{stock.upper()} ({name}), {supply} tokens in all, for ever",
+        wait,
+        yes,
+        group="gov",
+    )
+
+
+@gov.command("propose-stock-update")
+@click.argument("wallet_file", type=click.Path(exists=True))
+@click.argument("stock")
+@click.option("--status", type=click.Choice(["open", "paused", "closing"]), default=None)
+@click.option("--price", default=None, help="With --status closing: the final price per token")
+@click.option(
+    "--shares-per-token", default=None, help="After a split (it pauses the pool until reopened)"
+)
+@memo_option
+@node_option
+@wait_option
+@yes_option
+def propose_stock_update_cmd(
+    wallet_file, stock, status, price, shares_per_token, memo, node, wait, yes
+):
+    """Propose pausing, reopening or winding down a stock's pool, or a new number of shares per
+    token (one change a proposal)."""
+    if (status is None) == (shares_per_token is None):
+        raise click.UsageError("give --status or --shares-per-token, one of them")
+    params = {"action": "update_stock", "stock": stock.upper(), "memo": memo}
+    if status is not None:
+        params["status"] = status
+        what = f"X{stock.upper()} {status}"
+    else:
+        params["shares_per_token"] = str(Decimal(shares_per_token))
+        what = f"X{stock.upper()} follows {shares_per_token} shares (and pauses)"
+    if price is not None:
+        params["price"] = str(Decimal(price))
+        what += f" at {price}"
+    _send(node, wallet_file, "GOV_PROPOSE", params, f"Propose: {what}", wait, yes, group="gov")
 
 
 @gov.command("vote")

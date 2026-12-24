@@ -231,6 +231,14 @@ docker tunnel node, with `C="docker compose -f docker/docker-compose.tunnel.yml"
 5. **Every other node** needs the new `genesis_config.json` and an empty database; a node on the
    old chain refuses the new one (its genesis is in every signature's domain).
 
+### Tokenized stocks on a running network
+
+Schedule a fork with `--feature tokenized_stocks` and approve it (steps 3 and 4 below, with that
+feature in place of the parameters; a pending fork can carry both). Give the validators a stock
+price source first (`QRDX_STOCK_FINNHUB_KEY`, or `QRDX_STOCK_ALPACA_KEY` and its `_SECRET`): without
+votes from a majority of the stake a listed stock's pool never opens. Then propose a listing:
+docs/TOKENIZED_STOCKS.md.
+
 ### Switching a running network's perps to USD
 
 A network whose genesis settles perps in QRDX (made before USD settlement:

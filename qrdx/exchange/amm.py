@@ -549,6 +549,15 @@ class ConcentratedLiquidityPool:
     def is_paused(self) -> bool:
         return self._paused
 
+    def open_at(self, now: Any) -> bool:
+        """Does the pool quote at block time ``now``? (A stock's pool needs a current price:
+        qrdx/exchange/stocks.py.)"""
+        return not self.is_paused
+
+    def end_price(self, plan: SwapPlan) -> Decimal:
+        """The marginal price, before the fee, where ``plan`` leaves the pool."""
+        return (plan.sqrt_price / Q96) ** 2
+
     # -- Ticks --------------------------------------------------------------
 
     def _next_tick(self, tick: int, zero_for_one: bool) -> Optional[int]:
