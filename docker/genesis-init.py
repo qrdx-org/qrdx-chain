@@ -365,7 +365,7 @@ def main() -> int:
 
     log.info("wrote %s", GENESIS_FILE)
     log.info("chain        : %s (chain_id=%d, spec %s)", spec.network, spec.chain_id,
-             spec.genesis_hash()[:16])
+             state.chain_spec_hash[:16])
     log.info("genesis hash : %s", block.block_hash)
     for address, amount in allocations.items():
         log.info("allocation   : %s = %s QRDX", address, amount)

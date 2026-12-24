@@ -59,6 +59,11 @@ def _write_file(tmp_path, spec=SPEC, **kw):
     return path, block
 
 
+def _spec_in(path):
+    """The spec a node on this genesis file loads."""
+    return cs.load_genesis_file(path)[1]
+
+
 @pytest.fixture
 async def db():
     path = tempfile.mktemp(suffix=".db")
@@ -99,7 +104,7 @@ def test_genesis_is_deterministic_including_the_randao_seed():
     s2, b2 = _genesis()
     assert b1.block_hash == b2.block_hash
     assert s1.randao_seed == s2.randao_seed and s1.randao_seed
-    assert s1.chain_spec_hash == SPEC.genesis_hash()
+    assert s1.chain_spec_hash == SPEC.with_genesis_time(s1.genesis_time).genesis_hash()
 
 
 def test_amount_representation_does_not_change_the_commitment():
@@ -123,11 +128,11 @@ def test_an_explicit_spec_must_agree_with_explicit_ids():
 
 async def test_a_node_reproduces_the_genesis_its_file_describes(tmp_path, db):
     path, block = _write_file(tmp_path)
-    assert await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=SPEC) is True
+    assert await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=_spec_in(path)) is True
     g = await db.get_block_by_id(0)
     assert (g.get("hash") or g.get("block_hash")) == block.block_hash
     content = json.loads(g.get("content") or g.get("block_content"))
-    assert content["chain_spec_hash"] == SPEC.genesis_hash()
+    assert content["chain_spec_hash"] == _spec_in(path).genesis_hash()
     assert content["chain_id"] == 4242
     # Funded exactly once, at the declared amount.
     assert await db.get_address_balance(BOB) == Decimal("250.5")
@@ -136,7 +141,7 @@ async def test_a_node_reproduces_the_genesis_its_file_describes(tmp_path, db):
     meta = json.loads(db.get_metadata("genesis"))
     assert meta["genesis_block_hash"] == block.block_hash
     # Already initialised: a second call changes nothing.
-    assert await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=SPEC) is False
+    assert await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=_spec_in(path)) is False
 
 
 async def test_an_edited_genesis_file_is_refused(tmp_path, db):
@@ -145,7 +150,7 @@ async def test_an_edited_genesis_file_is_refused(tmp_path, db):
     data["state"]["accounts"][BOB]["balance"] = "250000"      # someone tops up an account
     json.dump(data, open(path, "w"))
     with pytest.raises(ChainSpecError, match="records block hash"):
-        await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=SPEC)
+        await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=_spec_in(path))
     assert await db.get_next_block_id() == 0                  # nothing was written
 
 
@@ -198,3 +203,61 @@ def test_a_mainnet_genesis_allocates_exactly_its_supply():
     with pytest.raises(ValueError, match="must be equal"):
         _creator(spec=mainnet, accounts={ALICE: rest + 1}).create_genesis()
     _genesis()                                                  # a test network is only warned
+
+
+# ── each genesis is a network of its own ────────────────────────────────────────────────
+
+def _made_at(when, **config):
+    creator = _creator()
+    for k, v in config.items():
+        setattr(creator.config, k, v)
+    state, block = creator.create_genesis(when)
+    return creator, state, block
+
+
+async def test_a_regenesis_with_the_same_settings_is_another_network(tmp_path):
+    """The validator keeps its key and its slashing-protection record: neither what it signed on
+    the old chain stands in its way on the new one, nor can it be slashed there for it."""
+    from qrdx.validator.slashing_protection import SlashingProtection, network_key
+
+    old, new = _made_at(GENESIS_TIME)[0].spec, _made_at(GENESIS_TIME + 1)[0].spec
+    assert old.genesis_time == GENESIS_TIME and new.genesis_time == GENESIS_TIME + 1
+    for purpose in cs.SIGNING_PURPOSES:
+        assert cs.signing_domain(purpose, old) != cs.signing_domain(purpose, new)
+    record = str(tmp_path / "record.sqlite")
+    on_old = await SlashingProtection.open(record, network_key(old))
+    assert await on_old.record_block("0xval", 5000, "aa" * 32)
+    assert await on_old.record_vote("0xval", 100, 101, "bb" * 32)
+    await on_old.close()
+    on_new = await SlashingProtection.open(record, network_key(new))
+    assert await on_new.may_sign_block("0xval", 5000) and await on_new.may_vote("0xval", 0, 101)
+    await on_new.close()
+    on_old = await SlashingProtection.open(record, network_key(old))    # …and nothing was forgotten
+    assert not await on_old.may_sign_block("0xval", 5000)
+    await on_old.close()
+
+
+async def test_a_node_still_joins_a_network_made_before_specs_recorded_it(tmp_path, db):
+    creator, state, block = _made_at(GENESIS_TIME, record_genesis_time=False)
+    assert "genesis_time" not in creator.spec.to_dict() and creator.spec.genesis_time is None
+    assert creator.spec.genesis_hash() == SPEC.genesis_hash() == state.chain_spec_hash
+    path = str(tmp_path / "genesis_config.json")
+    creator.export_genesis(state, block, path)
+    assert await initialize_genesis_if_needed(db, genesis_file=path, chain_spec=_spec_in(path)) is True
+    g = await db.get_block_by_id(0)
+    assert (g.get("hash") or g.get("block_hash")) == block.block_hash
+
+
+def test_a_spec_and_its_genesis_agree_on_the_time():
+    creator = _creator(spec=SPEC.with_genesis_time(GENESIS_TIME))
+    creator.config.record_genesis_time = False
+    with pytest.raises(ChainSpecError, match="genesis time"):
+        creator.create_genesis(GENESIS_TIME + 1)
+    for bad in (0, -1, True, "1700000000", 1.5, None, 2 ** 63):
+        with pytest.raises(ChainSpecError, match="genesis_time"):
+            cs.ChainSpec.from_dict({**SPEC.to_dict(), "genesis_time": bad})
+
+
+def test_a_dev_spec_is_never_changed():
+    dev = cs.dev_spec(env={})
+    assert _genesis(spec=dev)[0].chain_spec_hash == dev.genesis_hash()

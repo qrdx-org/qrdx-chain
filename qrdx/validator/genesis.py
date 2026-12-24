@@ -101,6 +101,11 @@ class GenesisConfig:
     chain_id: Optional[int] = None
     network_name: Optional[str] = None
     chain_spec: Optional[ChainSpec] = None
+    # Making a new network's genesis: its chain spec records the genesis time, so it shares no
+    # signature with any other genesis of the same parameters. False rebuilds a genesis from the
+    # spec in its file, exactly (a node starting on it). A dev spec is never changed: a dev node
+    # builds the same one from its environment at every start.
+    record_genesis_time: bool = True
 
     # Timing
     genesis_time: int = 0  # Unix timestamp
@@ -469,6 +474,13 @@ class GenesisCreator:
         # Set genesis time
         if genesis_time is None:
             genesis_time = self.config.genesis_time or int(time.time())
+
+        if self.config.record_genesis_time and not self.spec.dev:
+            self.spec = self.spec.with_genesis_time(genesis_time)
+        elif self.spec.genesis_time not in (None, genesis_time):
+            raise ChainSpecError(
+                f"the chain spec's genesis time is {self.spec.genesis_time}, not {genesis_time}"
+            )
 
         logger.info(f"Creating genesis for {self.config.network_name}")
         logger.info(f"Genesis time: {datetime.fromtimestamp(genesis_time, tz=timezone.utc)}")

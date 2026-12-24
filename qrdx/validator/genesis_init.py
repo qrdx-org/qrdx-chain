@@ -109,6 +109,7 @@ class GenesisInitializer:
 
         config = GenesisConfig(
             chain_spec=spec,
+            record_genesis_time=False,  # the network's spec, as its file has it
             genesis_time=genesis_time or int(datetime.now(timezone.utc).timestamp()),
             pre_allocations={addr: amount for addr, (amount, _) in prefunded_accounts.items()},
             min_genesis_validators=min_genesis_validators,

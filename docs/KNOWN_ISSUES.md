@@ -112,6 +112,26 @@ the node's database is written only through its own connection; a snapshot is re
 the node starts. A tool writing `blocks` into a running node's database through another
 connection would not be seen until the next write or rollback through the node's own.
 
+## FIXED — A regenesis with unchanged settings was the same network to every signature (2026-12-24)
+
+**Severity: high** for a network that is regenesised with the same validator keys.
+
+Signatures and the slashing-protection record are bound to the chain id and the chain spec's hash.
+The spec held only parameters, so two geneses with the same ones shared a signing domain, although
+the docs said otherwise. Found when a second local rehearsal, on a new genesis, stood at block 7
+for 223 s: about as long as the first one had run.
+
+* **It stalled.** A validator that kept its record refused every slot and epoch it had signed on
+  the old chain, so the new chain waited until it was as old as the old one had been.
+* **Without the record it was worse.** A vote or block from the old chain was valid evidence on
+  the new one, so anyone could have slashed the validator with it.
+
+**Fixed:** whatever makes a genesis writes its `genesis_time` into the chain spec
+(`GenesisCreator.create_genesis`), which the genesis and every signing domain commit to. A spec
+without one hashes as before, so running networks are untouched and need no fork.
+
+**Tests:** tests/test_genesis_chain_spec.py.
+
 ## FIXED — Perps settled in QRDX counted one QRDX as one dollar
 
 **Severity: high for a QRDX-settled network.** Found 2026-12-08; the user decided 2026-12-10:

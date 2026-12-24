@@ -704,7 +704,11 @@ _NETWORK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SPEC_KEYS = {"format", "network", "chain_id", "dev", "params", "features", "forks"}
 # Optional: trusted checkpoints (qrdx/checkpoints.py), appended by releases like forks and, like
 # them, outside what genesis commits to.
-_OPTIONAL_SPEC_KEYS = {"checkpoints"}
+# "genesis_time": when this genesis starts, written by the tool that makes it (GenesisCreator).
+# Genesis commits to it, so each genesis is a network of its own, whatever its parameters: what a
+# key signed on the chain before a regenesis is neither valid nor slashable after it. Networks
+# made before it exist without one, and their hashes are unchanged.
+_OPTIONAL_SPEC_KEYS = {"checkpoints", "genesis_time"}
 _NOT_IN_GENESIS = ("forks", "checkpoints")
 _FORK_KEYS = {"name", "height", "features", "params", "approval"}
 # How a fork is authorised to activate. "validators": only once an on-chain governance proposal
@@ -974,19 +978,24 @@ class ChainSpec:
                 raise ChainSpecError(f"{where}: heights must increase")
             clean_checkpoints.append({"height": height, "hash": block_hash})
 
-        return cls(
-            {
-                "format": SPEC_FORMAT,
-                "network": network,
-                "chain_id": chain_id,
-                "dev": raw["dev"],
-                "params": clean_params,
-                "features": genesis_features,
-                "forks": clean_forks,
-                "checkpoints": clean_checkpoints,
-            },
-            _CONSTRUCT,
-        )
+        data = {
+            "format": SPEC_FORMAT,
+            "network": network,
+            "chain_id": chain_id,
+            "dev": raw["dev"],
+            "params": clean_params,
+            "features": genesis_features,
+            "forks": clean_forks,
+            "checkpoints": clean_checkpoints,
+        }
+        if "genesis_time" in raw:  # (left out when absent: the hash of an older spec holds)
+            started = raw["genesis_time"]
+            if not _is_int(started) or not (0 < started < 2**63):
+                raise ChainSpecError(
+                    f"chain spec: genesis_time must be a positive integer, got {started!r}"
+                )
+            data["genesis_time"] = started
+        return cls(data, _CONSTRUCT)
 
     # ── identity ────────────────────────────────────────────────────────────
 
@@ -1001,6 +1010,15 @@ class ChainSpec:
     def checkpoints(self) -> List[Tuple[int, str]]:
         """(height, block hash) of each trusted checkpoint, ascending (qrdx/checkpoints.py)."""
         return [(int(c["height"]), str(c["hash"])) for c in self._data.get("checkpoints", [])]
+
+    @property
+    def genesis_time(self) -> Optional[int]:
+        """When this network's genesis starts; None for one made before specs recorded it."""
+        return self._data.get("genesis_time")
+
+    def with_genesis_time(self, genesis_time: int) -> "ChainSpec":
+        """This spec for the genesis starting at ``genesis_time``."""
+        return ChainSpec.from_dict({**self._data, "genesis_time": genesis_time})
 
     def genesis_hash(self) -> str:
         """The hash the genesis state root commits to."""
@@ -1512,7 +1530,8 @@ def _signing_domain(purpose: str, chain_id: int, spec_hash: str) -> bytes:
 def signing_domain(purpose: str, spec: Optional[ChainSpec] = None) -> bytes:
     """The 32-byte domain prefixed to every ``purpose`` signing root on ``spec``'s network
     (default: this process's). Derived from the chain id and the chain spec's genesis hash, so
-    scheduling a fork does not change it — signatures stay valid across an upgrade."""
+    scheduling a fork does not change it — signatures stay valid across an upgrade — and a new
+    genesis does (its spec records its genesis_time)."""
     if purpose not in SIGNING_PURPOSES:
         raise ValueError(f"unknown signing purpose {purpose!r}")
     spec = spec or active()

@@ -86,7 +86,14 @@ alone. Wiping the whole data directory does not, so back the record up with the 
 pointed at the same record refuses to start.
 
 **Per network.** Rows are kept per network (the network's signing domain). What a key signed on
-another network is not slashable here.
+another network is not slashable here. A regenesis makes a new network, so the record starts afresh
+for it: keep the file.
+
+That holds for a genesis made since 2026-12-24. Before, a regenesis with unchanged parameters was
+the same network to every signature. If both the old genesis and the new one were made by such a
+release, the validator signs nothing until the new chain is as old as the old one was. Do not
+delete the record to get past that: the old signatures are valid evidence on the new chain. Make
+the genesis again with a current release.
 
 **Pruning.** Rows far behind the newest are folded into watermarks: 2^20 slots and 2^14 epochs.
 Nothing at or below a watermark is signed again.

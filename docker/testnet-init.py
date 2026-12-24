@@ -191,7 +191,7 @@ def main() -> int:
     state, block = creator.create_genesis(genesis_time=int(time.time()) + max(0, GENESIS_DELAY))
     creator.export_genesis(state, block, str(GENESIS_FILE))
 
-    log.info("chain spec   : %s (chain id %d)", spec.genesis_hash()[:16], spec.chain_id)
+    log.info("chain spec   : %s (chain id %d)", state.chain_spec_hash[:16], spec.chain_id)
     log.info("genesis hash : %s", block.block_hash)
     log.info("state root   : %s", state.state_root)
     log.info("first slot   : %d s from now", max(0, GENESIS_DELAY))

@@ -292,6 +292,10 @@ A header or attestation signed on another network therefore fails verification h
 including as DOUBLE_SIGN or surround-vote evidence. Without the domain, a validator using one
 key on a testnet and on mainnet could be slashed on mainnet with its testnet signatures.
 Scheduling a fork does not change the domain, so signatures stay valid across an upgrade.
+
+A new genesis does change it. The tool that makes a genesis writes its `genesis_time` into the
+chain spec, so two geneses with the same parameters are two networks. Networks made before
+2026-12-24 have no `genesis_time` in their spec, and their hashes are unchanged.
 Tests: `tests/test_signing_domains.py`.
 
 A non-dev spec can't use a chain id in `RESERVED_CHAIN_IDS`: Ethereum mainnet and testnets,
