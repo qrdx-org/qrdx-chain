@@ -16,6 +16,11 @@ the fork perps still settle in QRDX until the USD token is deployed; then every 
 QRDX backing and issues the token in its place, positions untouched, and margin moves in the
 token from then on.
 
+``--fork stocks --fork-height 240 --past 5`` rehearses adding tokenized stocks (docs/TOKENIZED_STOCKS.md) to
+a running network: before the fork a listing is refused; after it governance lists XTSLA, the
+validators' votes price it, a trader buys from the pool, a resting order fills when the price
+reaches it, the pool stops when the votes do, and a restarted validator rebuilds the same state.
+
 What it does (docs/PROTOCOL_UPGRADES.md §8):
 
   1. Writes a testnet genesis whose chain spec schedules the ``randao`` fork (RANDAO proposer
@@ -292,6 +297,145 @@ async def _usd_after(client, urls, upgraded, wallets, sides, check):
     check(left is not None and float(left) == 600, f"…{left} {STABLECOIN_SYMBOL} left")
 
 
+def _feed(prices):
+    """What every validator's scripted feed says from now on."""
+    from integration_tests.config import ORACLE_FEED_FILE
+
+    tmp = ORACLE_FEED_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(prices))
+    os.replace(tmp, ORACLE_FEED_FILE)
+
+
+LISTING = {"action": "list_stock", "stock": "TSLA", "name": "Tesla", "supply": "100000"}
+
+
+async def _stocks_before(client, urls, wallets, check):
+    """Before the fork: the USD token stocks trade against, a funded trader, a refused listing."""
+    from qrdx.exchange import ExchangeOpType as Op
+    from integration_tests.config import STABLECOIN_SYMBOL
+    from integration_tests.genesis_generator import stablecoin_address
+
+    issuer, trader = wallets["Stablecoin Issuer"], wallets["Perp Trader"]
+    rec = await _send(client, urls[0], issuer, Op.TOKEN_DEPLOY, {
+        "name": "Testnet USD", "symbol": STABLECOIN_SYMBOL, "decimals": 6,
+        "total_supply": "1000000", "mint_authority": issuer["address"]})
+    check(bool(rec) and rec["success"], f"the USD token is deployed ({rec and rec['error']})")
+    rec = await _send(client, urls[0], issuer, Op.TOKEN_TRANSFER, {
+        "token_address": stablecoin_address(wallets), "to": trader["address"], "amount": "100000"})
+    check(bool(rec) and rec["success"], f"the trader holds 100,000 of it ({rec and rec['error']})")
+    rec = await _send(client, urls[0], wallets["Validator 0"], Op.GOV_PROPOSE, LISTING)
+    check(bool(rec) and not rec["success"], f"before the fork, a listing is refused ({rec and rec['error']})")
+
+
+async def _stocks_after(client, orch, urls, upgraded, wallets, check):
+    """Past the fork: a stock listed by governance, priced, traded, closed and rebuilt."""
+    from decimal import Decimal as D
+
+    from qrdx.exchange import ExchangeOpType as Op
+    from integration_tests.genesis_generator import stablecoin_address
+
+    usd, trader = stablecoin_address(wallets), wallets["Perp Trader"]
+
+    async def stocks():
+        return [await _rpc(client, u, "exchange_getStocks") or [] for u in upgraded]
+
+    async def until(want, seconds):
+        """Every upgraded node's XTSLA once ``want`` holds on all (or what they last said)."""
+        seen = []
+        for _ in range(seconds * 2):
+            seen = [s[0] if s else {} for s in await stocks()]
+            if all(s and want(s) for s in seen):
+                return True, seen
+            await asyncio.sleep(0.5)
+        return False, seen
+
+    async def held(token, url=None):
+        return D(await _rpc(client, url or urls[0], "exchange_getTokenBalance",
+                            [token, trader["address"]]) or 0)
+
+    async def ok(who, op, params, what):
+        rec = await _send(client, urls[0], who, op, params)
+        check(bool(rec) and rec["success"], f"{what} ({rec and rec.get('error')})")
+        return (rec or {}).get("data") or {}
+
+    pid = (await ok(wallets["Validator 0"], Op.GOV_PROPOSE, LISTING, "a listing is proposed")).get(
+        "proposal_id")
+    for i in range(3):
+        await ok(wallets[f"Validator {i}"], Op.GOV_VOTE, {"proposal_id": pid, "support": True},
+                 f"validator {i} approves it")
+    proposal = await _rpc(client, urls[0], "governance_getProposal", [pid]) or {}
+    rec = await _send(client, urls[0], trader, Op.GOV_EXECUTE, {"proposal_id": pid})
+    check(bool(rec) and not rec["success"] and "timelocked" in (rec.get("error") or ""),
+          f"it waits for its timelock ({rec and rec.get('error')})")
+    for _ in range(120):
+        st = await _rpc(client, urls[0], "governance_getStatus")
+        if st and st["height"] >= (proposal.get("timelock_ends") or 0):
+            break
+        await asyncio.sleep(0.5)
+    listed = await ok(trader, Op.GOV_EXECUTE, {"proposal_id": pid}, "anyone executes it")
+    token, pair = listed.get("token_address"), listed.get("pair")
+    good, seen = await until(lambda s: s["token_address"] == token, 20)
+    check(good and not any(s["trading"] for s in seen),
+          "every node lists XTSLA, not trading yet: no one has voted a price")
+
+    _feed({"TSLA:stock": "250"})
+    good, seen = await until(lambda s: s["trading"] and D(s["price"]) == 250, 30)
+    check(good, f"the validators' votes price it at 250 on every node ({[s.get('price') for s in seen]})")
+    await ok(trader, Op.SWAP, {"token_in": usd, "token_out": token, "amount_in": "25000"},
+             "the trader buys 25,000 dollars of it")
+    bought = await held(token)
+    check(abs(bought - D(25000) * D("0.997") / 250) < D("1e-15"), f"…at 250 less the fee: {bought} XTSLA")
+    await ok(trader, Op.PLACE_ORDER, {"pair": pair, "side": "buy", "order_type": "limit",
+                                      "price": "245", "amount": "4"}, "a bid rests at 245")
+    check(await held(token) == bought, "…unfilled at 250")
+    _feed({"TSLA:stock": "240"})
+    filled = bought
+    for _ in range(60):
+        filled = await held(token, upgraded[-1])
+        if filled != bought:
+            break
+        await asyncio.sleep(0.5)
+    check(filled == bought + 4, f"it fills from the pool when the votes reach it ({filled - bought})")
+    before = await held(usd)
+    await ok(trader, Op.SWAP, {"token_in": token, "token_out": usd, "amount_in": "10"}, "the trader sells 10")
+    got = await held(usd) - before
+    check(got == 10 * D("0.997") * 240, f"…and is paid {got} at 240 less the fee")
+    rec = await _send(client, urls[0], trader, Op.TOKEN_DEPLOY,
+                      {"name": "Tesla", "symbol": "XTSLA", "initial_supply": "1"})
+    check(bool(rec) and not rec["success"], f"no one deploys another XTSLA ({rec and rec.get('error')})")
+
+    logger.info("  the market closes: the feeds say nothing")
+    _feed({})
+    closed = time.monotonic()
+    # Meanwhile a validator restarts: it rebuilds the stock from its chain.
+    node = orch.node_processes[2]
+    await node.stop()
+    await node.start()
+    for _ in range(120):
+        heads = [((await _get(client, u, "/chain_spec")) or {}).get("head", -1) for u in (urls[0], urls[2])]
+        if min(heads) > 0 and heads[0] - heads[1] <= 2:
+            break
+        await asyncio.sleep(0.5)
+    # The last votes count for PERP_ORACLE_VOTE_MAX_AGE (60 s), then STOCK_PRICE_MAX_AGE (10 s).
+    good, seen = await until(lambda s: not s["trading"], 90)
+    check(good, f"with no new votes the pool stops on every node ({time.monotonic() - closed:.0f} s)")
+    rec = await _send(client, urls[0], trader, Op.SWAP,
+                      {"token_in": token, "token_out": usd, "amount_in": "1"})
+    check(bool(rec) and not rec["success"], f"…and buys nothing ({rec and rec.get('error')})")
+    seen = [s[0] if s else {} for s in await stocks()]
+    st = seen[0]
+    check(bool(st) and all(s == st for s in seen),
+          f"a restarted validator and the others hold the same stock ({st})")
+    holder = ((await _rpc(client, urls[0], "exchange_getPools", [token, usd])) or [{}])[0].get("holder_address")
+    for u in upgraded:
+        real = [D(await _rpc(client, u, "exchange_getTokenBalance", [t, holder]) or -1) for t in (token, usd)]
+        check(real == [D(st["tokens_available"]), D(st["settlement_available"])],
+              f"{u}: the pool holds what it says ({real[0]} XTSLA, {real[1]} dollars)")
+    supply = (await _rpc(client, urls[0], "exchange_getToken", [token]) or {}).get("total_supply")
+    check(D(supply or 0) == 100000 == D(st["tokens_available"]) + await held(token),
+          f"no trade minted: {supply} exist, in the pool and with the trader")
+
+
 async def _agree(client, upgraded, lo, hi, check):
     """Every upgraded node holds the same block at every height from ``lo`` to ``hi``."""
     agree = True
@@ -362,6 +506,7 @@ FORKS = {
     "randao": ("QRDX_TESTNET_RANDAO_FORK_HEIGHT", "randao_selection"),
     "books": ("QRDX_TESTNET_BOOKS_FORK_HEIGHT", "perp_market_liquidity"),
     "usd": ("QRDX_TESTNET_USD_FORK_HEIGHT", None),  # (a parameter, no feature)
+    "stocks": ("QRDX_TESTNET_STOCKS_FORK_HEIGHT", "tokenized_stocks"),
 }
 
 
@@ -371,7 +516,7 @@ async def main(args) -> int:
     if args.fork == "randao":
         os.environ.setdefault("QRDX_SLOT_DURATION_MS", "6000")
         os.environ.setdefault("QRDX_SLOTS_PER_EPOCH", "4")
-    else:  # the public testnet's settings: perps settled in QRDX, 250 ms slots
+    elif args.fork != "stocks":  # the public testnet's settings: perps settled in QRDX, 250 ms slots
         os.environ.setdefault("QRDX_TESTNET_PERP_COLLATERAL", "QRDX")
 
     from integration_tests.config import CONFIGS_DIR, GENESIS_FILE, TESTNET_DIR
@@ -428,13 +573,16 @@ async def main(args) -> int:
             for i in range(3):
                 wallets[f"Validator {i}"] = json.load(open(WALLETS_DIR / f"validator_{i}.json"))
             sides = None
-            if args.fork in ("books", "usd"):
+            if args.fork in ("books", "usd", "stocks"):
                 wallets["Perp Trader"] = json.load(open(WALLETS_DIR / "perp_trader.json"))
             if args.fork == "books":
                 await _books_before(client, urls, wallets, check)
             if args.fork == "usd":
                 wallets["Stablecoin Issuer"] = json.load(open(WALLETS_DIR / "stablecoin_issuer.json"))
                 sides = await _usd_before(client, urls, wallets, check)
+            if args.fork == "stocks":
+                wallets["Stablecoin Issuer"] = json.load(open(WALLETS_DIR / "stablecoin_issuer.json"))
+                await _stocks_before(client, urls, wallets, check)
             fork_name = "usd-settlement" if args.fork == "usd" else args.fork
             await _approve_fork_on_chain(client, urls, wallets, fork_name, check)
             upgraded_reports = [await _get(client, u, "/chain_spec") for u in upgraded]
@@ -468,6 +616,11 @@ async def main(args) -> int:
 
             if args.fork == "books":
                 await _books_after(client, urls, upgraded, wallets, check)
+            if args.fork == "stocks":
+                await _stocks_after(client, orch, urls, upgraded, wallets, check)
+                tips = [((await _get(client, u, "/chain_spec")) or {}).get("head", -1)
+                        for u in upgraded]
+                await _agree(client, upgraded, min(heads), min(tips), check)
             if args.fork == "usd":
                 await _usd_after(client, urls, upgraded, wallets, sides, check)
                 # The switch and the token moves after it: still one chain, block by block.

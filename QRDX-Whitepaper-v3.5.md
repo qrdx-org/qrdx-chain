@@ -439,7 +439,8 @@ A tokenized stock is a native token that follows a stock's price: XTSLA follows 
   any, and no key can mint more.
 * **Priced by oracle votes.** Validators vote the stock's price as they vote the perps oracle's,
   and the stake-weighted median sets the pool's price. A trade of any size gets that price, less
-  the pool's fee. With no current votes, as when the stock market is closed, the pool stops.
+  the pool's fee. With no current votes, as when the stock market is closed, the pool stops: about
+  70 seconds after the last ones.
 * **Liquidity from buying and selling.** A buyer takes tokens from the pool and leaves dollars. A
   seller returns tokens and takes dollars. No trade mints or burns a token.
 * **An order book beside it.** The pool and the book form one market, as for any pair (§7.2).
@@ -590,7 +591,7 @@ decisions (docs/TOKENOMICS.md).
   validator set is to be measured there.
 * A bug bounty.
 * Legal review of leveraged perpetuals and of tokenized stocks, by region.
-* Tokenized stocks on a live network: they are covered by automated tests only so far.
+* Tokenized stocks beyond a local test network, and with real market-data feeds.
 
 Mainnet waits on these; the readiness plan is public (docs/MAINNET_READINESS.md).
 

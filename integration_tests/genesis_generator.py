@@ -53,6 +53,8 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
                                                   testnet), not the scenario stablecoin
       QRDX_TESTNET_USD_FORK_HEIGHT=N              ...and switch to the scenario stablecoin
                                                   by a fork at height N
+      QRDX_TESTNET_STOCKS_FORK_HEIGHT=N           tokenized_stocks switched on by a fork at
+                                                  height N, not from genesis
     """
     from qrdx import chain_spec as cs
 
@@ -137,6 +139,11 @@ def testnet_chain_spec(wallets: Dict[str, dict]):
         # "Settling in USD"): the scenario stablecoin, issued after the fork's height.
         forks.append({"name": "usd-settlement", "height": int(usd_height), "features": [],
                       "params": {"PERP_COLLATERAL_TOKEN": stablecoin_address(wallets)}})
+    stocks_height = os.environ.get("QRDX_TESTNET_STOCKS_FORK_HEIGHT", "").strip()
+    if stocks_height:
+        features = [f for f in features if f != "tokenized_stocks"]
+        forks.append({"name": "stocks", "height": int(stocks_height),
+                      "features": ["tokenized_stocks"]})
     return cs.build_spec(NETWORK_NAME, CHAIN_ID, params, features=features, forks=forks)
 
 
@@ -212,7 +219,7 @@ def create_genesis(wallets: Dict[str, dict], genesis_path: str = None) -> dict:
         "state_root": state.state_root,
         "chain_id": CHAIN_ID,
         "network_name": NETWORK_NAME,
-        "chain_spec_hash": network_spec.genesis_hash(),
+        "chain_spec_hash": state.chain_spec_hash,
         "forks": network_spec.forks,
         "genesis_features": network_spec.to_dict()["features"],
         "validators": len(state.validators),

@@ -64,6 +64,11 @@ less the fee. At $250 and 0.3 %, a buyer pays $250.75 and a seller gets $249.25.
 the pool stops, both ways. So it stops when the stock market closes, when the feeds fail, and
 after a chain halt until votes price it again. The order book stays open throughout.
 
+It does not stop at once. A vote counts for 60 s, so the pool trades at the last price for about
+70 s after the last votes (measured: 68 and 69 s). The feeds vote a last trade up to 60 s old
+(§6), so after the market closes, or halts the stock, that can be about 130 s. News in that time
+can be traded against the pool.
+
 ## 3. Liquidity: what is bought and sold
 
 No trade mints or burns a token.
